@@ -10,7 +10,7 @@ The screenshots in the repository README are the fictional Cedar House demo. Not
 
 ## Install
 
-On Home Assistant OS, copy this folder to `/addons/domino` (the folder that contains this file and `config.yaml`), then install it from Settings → Apps. The first build on a Raspberry Pi 5 takes several minutes. Start the app and open Domino. Only administrators see it.
+On Home Assistant OS, add the repository `https://github.com/darthurbrown/ha-domino` to the app store (Settings → Apps → Install app, then Repositories in the menu), then install **Domino for Home Assistant** from the store. The first build on a Raspberry Pi 5 takes several minutes. Start the app and open Domino. Only administrators see it.
 
 There is no port on your network. Ingress serves the page.
 

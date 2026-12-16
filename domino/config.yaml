@@ -2,7 +2,7 @@ name: Domino for Home Assistant
 version: "1.0.0"
 slug: domino
 description: Shows what falls over. A read-only map of what depends on what.
-# Proposed public repository. Not published. This draft stays private.
+# Published repository for Domino 1.0.
 url: https://github.com/darthurbrown/ha-domino
 arch:
   - aarch64
