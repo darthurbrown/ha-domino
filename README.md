@@ -65,18 +65,12 @@ This is aimed at Home Assistant OS on a Raspberry Pi 5 (`aarch64`). The image is
 
 The Supervisor builds the image on the Pi. The first install takes several minutes.
 
-### From a local folder
+Domino 1.0 is published at [github.com/darthurbrown/ha-domino](https://github.com/darthurbrown/ha-domino).
 
-This works before the git repository is public.
-
-1. Copy the `domino` folder onto the Pi so that `config.yaml` is at `/addons/domino/config.yaml`. The Advanced SSH & Web Terminal app and the Samba app both expose that directory.
-2. Settings → Apps → Install app. If the list is stale, use the menu to reload.
-3. Install **Domino for Home Assistant** under local apps, then start it.
+1. Settings → Apps → Install app. Open the menu (three dots) and choose **Repositories**.
+2. Add `https://github.com/darthurbrown/ha-domino`, then close the dialog. If the list is stale, use the menu to reload.
+3. Install **Domino for Home Assistant** from the store, then start it.
 4. Open **Domino** in the sidebar.
-
-### From a repository
-
-The proposed public repository name is `ha-domino`. It has not been published. A Home Assistant OS device cannot clone this private draft, so install from the local folder until there is a public URL.
 
 The app asks for the Supervisor **manager** role so it can list installed apps. That lowers the security score by one. Home Assistant API access is on, which means the process holds an admin token. The token is used for the allow-listed reads and is not written to disk or to the log. The web server accepts connections only from the Supervisor (`172.30.32.2`), which is how ingress and the watchdog reach it.
 
@@ -95,7 +89,7 @@ On Home Assistant OS the data directories are usually:
 
 Some installs show the same tree under `/usr/share/hassio/addons/data/`. Inside either app the directory is mounted at `/data`, which is why the program still opens `/data/system-map.db`.
 
-1. Install Domino from `/addons/domino` and stop it before it has been left running. If it already started, stop it. An empty `system-map.db` from that first start would be the file you are about to replace.
+1. Install Domino from the repository and stop it before it has been left running. If it already started, stop it. An empty `system-map.db` from that first start would be the file you are about to replace.
 2. Stop HA System Map (`local_ha_system_map`).
 3. Copy `system-map.db`, and `system-map.db-wal` and `system-map.db-shm` if they exist, from the old data directory into the new one.
 4. Start Domino and confirm the map, the purchase notes and the changes list.
