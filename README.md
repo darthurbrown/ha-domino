@@ -174,6 +174,10 @@ release/                 drafts that have not been posted
 - The image has not been built on a Pi in this project, and it has not been run against a live Home Assistant from this draft. The discovery client is tested against a fake WebSocket and REST source with the same shape as the fixtures.
 - A device page does not yet link to that device in X-ray. Spook's panel is at `/spook`, and X-ray is a tab of it. The published X-ray pages do not give a single stable path for one device that this app can link to without guessing.
 
+## Credits
+
+Domino was designed by David Brown (@darthurbrown) and built with Grok Bot, his AI assistant. Inspired by and designed to complement Spook's X-ray by Franck Nijhof.
+
 ## License
 
 MIT. Copyright 2026 David A Brown.
