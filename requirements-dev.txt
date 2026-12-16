@@ -1,0 +1,2 @@
+-r domino/requirements.txt
+pytest>=8,<9

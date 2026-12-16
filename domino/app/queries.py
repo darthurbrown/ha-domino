@@ -1,0 +1,1258 @@
+"""Questions over the map: search, impact, and what an automation involves.
+
+Impact walks "who depends on this?" for every use and display link. Navigation
+between pages is not part of that walk. Device hubs are expanded first, so a
+bridge takes its child devices with it.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import sqlite3
+from collections import defaultdict, deque
+from datetime import date
+
+from .privacy import mask_text, warranty_state
+from .rels import CONFIDENCE_LABELS, FORWARD_USE, IMPACT_FORWARD, STRUCTURAL, inbound_label, rel_label
+
+_CONFIDENCE_RANK = {"explicit": 3, "template": 2, "dynamic": 1, "": 0}
+DEFAULT_EXPECTED_OFFLINE_LABELS = ["occasional"]
+_LABEL_ID = re.compile(r"^[a-z0-9][a-z0-9_-]{0,79}$")
+# Pages that only navigate toward an affected page. Farther hops stay out.
+_NAV_LINK_HOPS = 5
+_KIND_ORDER = [
+    "automation",
+    "script",
+    "scene",
+    "helper",
+    "dashboard",
+    "view",
+    "entity",
+    "device",
+    "integration",
+    "config_entry",
+    "app",
+    "area",
+    "floor",
+    "person",
+    "zone",
+    "event",
+    "blueprint",
+    "label",
+    "dynamic",
+]
+
+
+def overview(conn: sqlite3.Connection) -> dict:
+    counts: dict[str, int] = {}
+    for row in conn.execute(
+        "SELECT kind, COUNT(*) AS n FROM nodes WHERE present = 1 AND kind != 'dynamic' GROUP BY kind"
+    ):
+        counts[row["kind"]] = row["n"]
+    attention_entries = []
+    ignored_entries = []
+    for row in conn.execute(
+        """
+        SELECT * FROM nodes
+        WHERE present = 1 AND kind = 'config_entry'
+        ORDER BY name
+        """
+    ):
+        node = _full(row)
+        if _ignored_discovery(node):
+            ignored_entries.append(_brief(node))
+            continue
+        if (node["state_summary"] or "") in {"loaded", ""}:
+            continue
+        attention_entries.append(_brief(node))
+    classified = _classify_offline(conn)
+    unavailable = [
+        item["node"]
+        for item in classified["problems"]
+        if item["finding"] == "Unavailable"
+    ][:12]
+    missing = [
+        _brief(row)
+        for row in conn.execute(
+            """
+            SELECT * FROM nodes
+            WHERE present = 1 AND state_summary = 'missing'
+            ORDER BY kind, name
+            LIMIT 12
+            """
+        )
+    ]
+    snapshot = conn.execute("SELECT * FROM snapshots ORDER BY id DESC LIMIT 1").fetchone()
+    change_counts = {"added": 0, "removed": 0, "updated": 0, "unavailable": 0, "edge_added": 0, "edge_removed": 0}
+    if snapshot is not None:
+        for row in conn.execute(
+            "SELECT change_type, COUNT(*) AS n FROM changes WHERE snapshot_id = ? GROUP BY change_type",
+            (snapshot["id"],),
+        ):
+            change_counts[row["change_type"]] = row["n"]
+    warranties = {"soon": [], "expired": []}
+    today = date.today().isoformat()
+    for row in conn.execute(
+        """
+        SELECT n.*, m.warranty_end, m.store
+        FROM manual_fields m
+        JOIN nodes n ON n.node_id = m.node_id
+        WHERE m.warranty_end != ''
+        ORDER BY m.warranty_end
+        """
+    ):
+        state = warranty_state(row["warranty_end"])
+        if state in warranties:
+            item = _brief(row)
+            item["warranty_end"] = row["warranty_end"]
+            item["warranty_state"] = state
+            warranties[state].append(item)
+    unused = _unused(conn)
+    warnings = json.loads(snapshot["warnings_json"]) if snapshot else []
+    return {
+        "counts": counts,
+        "attention": attention_entries,
+        "ignored": ignored_entries,
+        "unavailable": unavailable,
+        "expected_offline_count": len(classified["expected_offline"]),
+        "missing": missing,
+        "changes": change_counts,
+        "warranties": warranties,
+        "unused": unused,
+        "warnings": warnings,
+        "snapshot": _snapshot_brief(snapshot),
+        "today": today,
+    }
+
+
+def search(
+    conn: sqlite3.Connection,
+    *,
+    q: str = "",
+    kind: str = "",
+    area: str = "",
+    domain: str = "",
+    integration: str = "",
+    include_missing: bool = False,
+    privacy: bool = False,
+    limit: int = 200,
+) -> dict:
+    nodes, by_src, by_dst = _index(conn)
+    needle = q.strip().lower()
+    area_ids = _area_closure(nodes, by_src, by_dst, area) if area else None
+    integration_ids = _integration_closure(nodes, by_src, by_dst, integration) if integration else None
+    ranked: list[tuple[int, str, dict]] = []
+    for node in nodes.values():
+        if node["kind"] == "dynamic":
+            continue
+        if not include_missing and not node["present"]:
+            continue
+        if kind and node["kind"] != kind:
+            continue
+        if domain and node["domain"] != domain and node["platform"] != domain:
+            continue
+        if area_ids is not None and node["node_id"] not in area_ids:
+            continue
+        if integration_ids is not None and node["node_id"] not in integration_ids:
+            continue
+        labels = _attached_labels(node, _device_of(node, nodes, by_src), nodes)
+        if needle:
+            hay = " ".join(
+                [
+                    node["name"] or "",
+                    node["node_id"],
+                    node["domain"] or "",
+                    node["platform"] or "",
+                    str(node["attrs"].get("manufacturer") or ""),
+                    str(node["attrs"].get("model") or ""),
+                    " ".join(item["name"] for item in labels),
+                    " ".join(item["id"] for item in labels),
+                    ""
+                    if privacy
+                    else " ".join(
+                        str(node["attrs"].get(key) or "")
+                        for key in ("serial_number", "ip_address", "mac")
+                    ),
+                ]
+            ).lower()
+            if needle not in hay:
+                continue
+            rank = 0 if (node["name"] or "").lower().startswith(needle) else 1
+        else:
+            rank = 1
+        ranked.append((rank, (node["name"] or "").lower(), node, labels))
+    ranked.sort(key=lambda item: (item[0], item[1]))
+    results = []
+    for _rank, _name, node, labels in ranked[:limit]:
+        brief = _brief(node)
+        brief["labels"] = [
+            {"node_id": item["node_id"], "name": item["name"], "inherited": item["inherited"]}
+            for item in labels
+        ]
+        results.append(brief)
+    return {"results": results, "total": len(ranked)}
+
+
+def resolve_node_id(conn: sqlite3.Connection, node_id: str) -> str:
+    """Map a share-mode id back to the stored id. A real id is unchanged."""
+    if not node_id:
+        return node_id
+    found = conn.execute("SELECT node_id FROM nodes WHERE node_id = ?", (node_id,)).fetchone()
+    if found is not None:
+        return found["node_id"]
+    for row in conn.execute("SELECT node_id FROM nodes"):
+        if mask_text(row["node_id"]) == node_id:
+            return row["node_id"]
+    return node_id
+
+
+def node_detail(conn: sqlite3.Connection, node_id: str) -> dict | None:
+    nodes, by_src, by_dst = _index(conn)
+    node = nodes.get(node_id)
+    if node is None:
+        return None
+    uses = []
+    used_by = []
+    structure = []
+    for row in conn.execute("SELECT * FROM depends WHERE depender = ?", (node_id,)):
+        other = nodes.get(row["dependency"])
+        if other:
+            uses.append(_link(other, row))
+    for row in conn.execute("SELECT * FROM depends WHERE dependency = ?", (node_id,)):
+        other = nodes.get(row["depender"])
+        if other:
+            used_by.append(_link(other, row))
+    for edge in by_src.get(node_id, []):
+        if edge["rel"] == "fires_event":
+            other = nodes.get(edge["dst"])
+            if other:
+                uses.append(_link(other, edge))
+        elif edge["rel"] in STRUCTURAL:
+            other = nodes.get(edge["dst"])
+            if other:
+                structure.append(_link(other, edge))
+    for edge in by_dst.get(node_id, []):
+        if edge["rel"] == "fires_event":
+            other = nodes.get(edge["src"])
+            if other:
+                used_by.append(_link(other, edge))
+        elif edge["rel"] in STRUCTURAL:
+            other = nodes.get(edge["src"])
+            if other:
+                link = _link(other, edge)
+                link["rel_label"] = inbound_label(edge["rel"])
+                structure.append(link)
+    manual = conn.execute("SELECT * FROM manual_fields WHERE node_id = ?", (node_id,)).fetchone()
+    manual_fields = None
+    if manual is not None:
+        manual_fields = {key: manual[key] for key in manual.keys() if key != "node_id"}
+        manual_fields["warranty_state"] = warranty_state(manual["warranty_end"])
+    labels = _attached_labels(node, _device_of(node, nodes, by_src), nodes)
+    return {
+        "node": _full(node),
+        "labels": [
+            {"node_id": item["node_id"], "name": item["name"], "inherited": item["inherited"]}
+            for item in labels
+        ],
+        "uses": _sorted_links(uses),
+        "used_by": _sorted_links(used_by),
+        "structure": _sorted_links(structure),
+        "manual": manual_fields,
+    }
+
+
+def impact(conn: sqlite3.Connection, node_id: str) -> dict | None:
+    nodes, by_src, by_dst = _index(conn)
+    root = nodes.get(node_id)
+    if root is None:
+        return None
+    lost_ids = _lost_ids(conn, nodes, by_src, by_dst, node_id)
+    reached = _impact_walk(conn, lost_ids)
+    direct = []
+    chain = []
+    for item in reached.values():
+        if item["node_id"] in lost_ids:
+            continue
+        bucket = direct if item["depth"] == 1 else chain
+        bucket.append(item)
+    _expand_affected_integrations(conn, nodes, by_src, by_dst, lost_ids, direct, chain)
+    _add_event_listeners(nodes, by_src, by_dst, lost_ids, direct, chain)
+    direct_full = [_impact_row(nodes, item) for item in direct if item["node_id"] in nodes]
+    chain_full = [_impact_row(nodes, item) for item in chain if item["node_id"] in nodes]
+    direct_full = [row for row in direct_full if row["node"]["kind"] != "dynamic"]
+    chain_full = [row for row in chain_full if row["node"]["kind"] != "dynamic"]
+    direct_full.sort(key=_impact_sort)
+    chain_full.sort(key=_impact_sort)
+    lost_nodes = [_full(nodes[item]) for item in lost_ids if item in nodes and item != node_id]
+    lost_nodes.sort(key=lambda item: (_kind_rank(item["kind"]), item["name"].lower()))
+    affected = {item["node"]["node_id"] for item in direct_full + chain_full}
+    affected |= {item["node_id"] for item in lost_nodes}
+    affected.add(node_id)
+    link_rows = _navigation_links(nodes, by_dst, affected)
+    link_rows.sort(key=lambda row: (row["depth"], row["node"]["name"].lower()))
+    return {
+        "root": _full(root),
+        "summary": _impact_summary(root, lost_nodes, direct_full, chain_full),
+        "lost": lost_nodes,
+        "direct": direct_full,
+        "chain": chain_full,
+        "links": link_rows,
+    }
+
+
+def involved(conn: sqlite3.Connection, node_id: str) -> dict | None:
+    nodes, by_src, by_dst = _index(conn)
+    root = nodes.get(node_id)
+    if root is None:
+        return None
+    groups: dict[str, list[dict]] = defaultdict(list)
+    seen: dict[tuple[str, str], dict] = {}
+    visited: set[str] = set()
+
+    def add(group: str, node: dict, *, rel: str, confidence: str, where: str, detail: str, via: str | None):
+        if node["node_id"] == node_id and group not in {"dashboards"}:
+            return
+        key = (group, node["node_id"])
+        current = seen.get(key)
+        rank = _CONFIDENCE_RANK.get(confidence, 0)
+        if current and _CONFIDENCE_RANK.get(current["confidence"], 0) >= rank:
+            return
+        item = {
+            "node": _brief(node),
+            "rel": rel,
+            "rel_label": rel_label(rel),
+            "confidence": confidence,
+            "confidence_label": CONFIDENCE_LABELS.get(confidence, confidence),
+            "where_found": where,
+            "detail": detail,
+            "via": via,
+        }
+        if current:
+            groups[group].remove(current)
+        seen[key] = item
+        groups[group].append(item)
+
+    def enrich(node: dict, via: str | None) -> None:
+        if node["kind"] not in {"entity", "helper", "automation", "script", "scene", "person", "zone"}:
+            return
+        for edge in by_src.get(node["node_id"], []):
+            if edge["rel"] == "belongs_to_device":
+                device = nodes.get(edge["dst"])
+                if device:
+                    add("devices", device, rel="belongs_to_device", confidence="explicit", where="registry", detail="", via=via)
+                    _enrich_device(device, via)
+            elif edge["rel"] == "in_area":
+                area = nodes.get(edge["dst"])
+                if area:
+                    add("areas", area, rel="in_area", confidence="explicit", where="registry", detail="", via=via)
+            elif edge["rel"] == "provided_by":
+                _enrich_entry(edge["dst"], via)
+
+    def _enrich_device(device: dict, via: str | None) -> None:
+        for edge in by_src.get(device["node_id"], []):
+            other = nodes.get(edge["dst"])
+            if other is None:
+                continue
+            if edge["rel"] == "via_device":
+                add("devices", other, rel="via_device", confidence="explicit", where="registry", detail="hub", via=via)
+                _enrich_device_context(other, via)
+            elif edge["rel"] == "in_area":
+                add("areas", other, rel="in_area", confidence="explicit", where="registry", detail="", via=via)
+            elif edge["rel"] == "provided_by":
+                _enrich_entry(other["node_id"], via)
+            elif edge["rel"] == "child_of":
+                add("devices", other, rel="child_of", confidence="explicit", where="registry", detail="parent device", via=via)
+                _enrich_device_context(other, via)
+
+    def _enrich_device_context(device: dict, via: str | None) -> None:
+        for edge in by_src.get(device["node_id"], []):
+            other = nodes.get(edge["dst"])
+            if other is None:
+                continue
+            if edge["rel"] == "in_area":
+                add("areas", other, rel="in_area", confidence="explicit", where="registry", detail="", via=via)
+            elif edge["rel"] == "provided_by":
+                _enrich_entry(other["node_id"], via)
+
+    def _enrich_entry(entry_id: str, via: str | None) -> None:
+        entry = nodes.get(entry_id)
+        if entry is None:
+            return
+        for edge in by_src.get(entry_id, []):
+            if edge["rel"] != "provided_by":
+                continue
+            integration = nodes.get(edge["dst"])
+            if integration is None:
+                continue
+            add("integrations", integration, rel="provided_by", confidence="explicit", where="registry", detail="", via=via)
+            for app_edge in by_src.get(integration["node_id"], []):
+                if app_edge["rel"] == "related_app":
+                    app = nodes.get(app_edge["dst"])
+                    if app:
+                        add("apps", app, rel="related_app", confidence="explicit", where="registry", detail="", via=via)
+                elif app_edge["rel"] == "depends_on":
+                    dep = nodes.get(app_edge["dst"])
+                    if dep:
+                        add("integrations", dep, rel="depends_on", confidence="explicit", where="registry", detail="required by the integration", via=via)
+
+    def consider(src_id: str, edge, via: str | None, depth: int) -> None:
+        rel = edge["rel"]
+        if rel not in FORWARD_USE and rel not in {"fires_event"}:
+            return
+        dst = nodes.get(edge["dst"])
+        if dst is None:
+            return
+        group = _involved_group(rel, dst)
+        add(group, dst, rel=rel, confidence=edge["confidence"], where=edge["where_found"], detail=edge["detail"], via=via)
+        if dst["kind"] == "helper" or (dst["domain"] == "group"):
+            add("helpers", dst, rel=rel, confidence=edge["confidence"], where=edge["where_found"], detail=edge["detail"], via=via)
+        if dst["kind"] in {"entity", "helper", "person", "zone", "automation", "script", "scene"}:
+            enrich(dst, via)
+        if dst["domain"] == "group" or dst["kind"] == "helper" and dst["domain"] == "group":
+            for member_edge in by_dst.get(dst["node_id"], []):
+                if member_edge["rel"] != "member_of":
+                    continue
+                member = nodes.get(member_edge["src"])
+                if member:
+                    add("actions", member, rel="member_of", confidence="explicit", where="registry", detail="group member", via=dst["name"])
+                    enrich(member, dst["name"])
+        if rel in {"fires_event", "listens_event"}:
+            for other_edge in by_dst.get(dst["node_id"], []):
+                if other_edge["rel"] not in {"fires_event", "listens_event"} or other_edge["src"] == src_id:
+                    continue
+                other = nodes.get(other_edge["src"])
+                if other:
+                    add("events", other, rel=other_edge["rel"], confidence=other_edge["confidence"], where=other_edge["where_found"], detail=dst["name"], via=dst["name"])
+        if dst["kind"] in {"script", "automation", "scene"} and depth < 5:
+            walk(dst["node_id"], dst["name"], depth + 1)
+
+    def walk(src_id: str, via: str | None, depth: int) -> None:
+        if src_id in visited or depth > 5:
+            return
+        visited.add(src_id)
+        for edge in by_src.get(src_id, []):
+            consider(src_id, edge, via, depth)
+
+    walk(node_id, None, 0)
+    collected = {node_id}
+    for items in groups.values():
+        for item in items:
+            collected.add(item["node"]["node_id"])
+    for edge in conn.execute("SELECT * FROM edges WHERE rel = 'shown_on'"):
+        if edge["src"] not in collected:
+            continue
+        view = nodes.get(edge["dst"])
+        if view is None:
+            continue
+        add("dashboards", view, rel="shown_on", confidence=edge["confidence"], where=edge["where_found"], detail=edge["detail"], via=None)
+        for part in by_src.get(view["node_id"], []):
+            if part["rel"] == "part_of":
+                dashboard = nodes.get(part["dst"])
+                if dashboard:
+                    add("dashboards", dashboard, rel="part_of", confidence="explicit", where="registry", detail="", via=view["name"])
+    summary = _involved_summary(root, groups)
+    return {"root": _full(root), "summary": summary, "groups": {key: value for key, value in groups.items() if value}}
+
+
+def parse_expected_offline_labels(value) -> list[str]:
+    """Normalise the expected_offline_labels setting. Empty is allowed."""
+    if isinstance(value, str):
+        parts = [part for part in re.split(r"[\s,]+", value.strip()) if part]
+    elif isinstance(value, list):
+        parts = value
+    else:
+        raise ValueError("expected_offline_labels must be a list of label ids")
+    found: list[str] = []
+    for item in parts:
+        if not isinstance(item, str):
+            raise ValueError("expected_offline_labels must be a list of label ids")
+        label_id = item.strip().lower()
+        if not label_id:
+            continue
+        if not _LABEL_ID.match(label_id):
+            raise ValueError("Label ids use letters, numbers, _ and -")
+        if label_id not in found:
+            found.append(label_id)
+    if len(found) > 40:
+        raise ValueError("At most 40 expected-offline labels")
+    return found
+
+
+def expected_offline_label_ids(conn: sqlite3.Connection) -> list[str]:
+    row = conn.execute(
+        "SELECT value FROM settings WHERE key = ?",
+        ("expected_offline_labels",),
+    ).fetchone()
+    if row is None or row["value"] is None or row["value"] == "":
+        return list(DEFAULT_EXPECTED_OFFLINE_LABELS)
+    try:
+        parsed = json.loads(row["value"])
+    except (json.JSONDecodeError, TypeError):
+        return list(DEFAULT_EXPECTED_OFFLINE_LABELS)
+    try:
+        return parse_expected_offline_labels(parsed)
+    except ValueError:
+        return list(DEFAULT_EXPECTED_OFFLINE_LABELS)
+
+
+def findings(conn: sqlite3.Connection) -> dict:
+    """Problems, expected offline, and ignored discoveries."""
+    return _classify_offline(conn)
+
+
+def _classify_offline(conn: sqlite3.Connection) -> dict:
+    nodes, by_src, by_dst = _index(conn)
+    wanted = {item.lower() for item in expected_offline_label_ids(conn)}
+    problems = []
+    expected = []
+    seen = set()
+    for node in nodes.values():
+        if not node["present"] or node["state_summary"] != "unavailable":
+            continue
+        hit = _expected_labels(node, nodes, by_src, wanted)
+        item = _finding(node, "Expected offline" if hit else "Unavailable", hit)
+        if hit:
+            expected.append(item)
+            seen.add(node["node_id"])
+        else:
+            problems.append(item)
+    for node in nodes.values():
+        if node["kind"] != "device" or node["node_id"] in seen or not node["present"]:
+            continue
+        if not _device_is_down(node, nodes, by_dst):
+            continue
+        hit = _expected_labels(node, nodes, by_src, wanted)
+        if not hit:
+            continue
+        expected.append(_finding(node, "Expected offline", hit))
+    integrations = []
+    ignored = []
+    for node in nodes.values():
+        if node["kind"] != "config_entry" or not node["present"]:
+            continue
+        if _ignored_discovery(node):
+            ignored.append(_finding(node, "Ignored", []))
+            continue
+        if (node["state_summary"] or "") in {"loaded", ""}:
+            continue
+        integrations.append(_finding(node, "Not loaded", []))
+    problems.sort(key=_finding_sort)
+    expected.sort(key=_finding_sort)
+    integrations.sort(key=_finding_sort)
+    ignored.sort(key=_finding_sort)
+    return {
+        "problems": problems,
+        "expected_offline": expected,
+        "integrations": integrations,
+        "ignored": ignored,
+    }
+
+
+def _ignored_discovery(node: dict) -> bool:
+    return node.get("kind") == "config_entry" and (node.get("attrs") or {}).get("source") == "ignore"
+
+
+def _finding(node: dict, finding: str, labels: list[dict]) -> dict:
+    return {
+        "node": _brief(node),
+        "finding": finding,
+        "detail": ", ".join(item["name"] for item in labels),
+    }
+
+
+def _finding_sort(item: dict):
+    return (item["node"]["kind"], item["node"]["name"].lower())
+
+
+def _expected_labels(node, nodes, by_src, wanted: set[str]) -> list[dict]:
+    device = _device_of(node, nodes, by_src)
+    return [item for item in _attached_labels(node, device, nodes) if item["id"].lower() in wanted]
+
+
+def _attached_labels(node, device, nodes) -> list[dict]:
+    own = _stored_label_ids(node)
+    extra = []
+    if device is not None and device["node_id"] != node["node_id"]:
+        extra = _stored_label_ids(device)
+    found = []
+    seen = set()
+    for label_id, inherited in [(item, False) for item in own] + [(item, True) for item in extra]:
+        key = label_id.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        label = nodes.get(f"label:{label_id}")
+        found.append(
+            {
+                "id": label_id,
+                "node_id": f"label:{label_id}",
+                "name": label["name"] if label else label_id,
+                "inherited": inherited,
+            }
+        )
+    found.sort(key=lambda item: item["name"].lower())
+    return found
+
+
+def _stored_label_ids(node: dict) -> list[str]:
+    raw = (node.get("attrs") or {}).get("labels") or []
+    return [item.strip() for item in raw if isinstance(item, str) and item.strip()]
+
+
+def _device_of(node, nodes, by_src):
+    if node["kind"] == "device":
+        return node
+    for edge in by_src.get(node["node_id"], []):
+        if edge["rel"] != "belongs_to_device":
+            continue
+        device = nodes.get(edge["dst"])
+        if device is not None:
+            return device
+    return None
+
+
+def _device_is_down(device, nodes, by_dst) -> bool:
+    """A device is down when every entity on it is unavailable."""
+    if device["state_summary"] == "unavailable":
+        return True
+    entities = []
+    for edge in by_dst.get(device["node_id"], []):
+        if edge["rel"] != "belongs_to_device":
+            continue
+        entity = nodes.get(edge["src"])
+        if entity is None or not entity["present"] or entity["state_summary"] == "disabled":
+            continue
+        entities.append(entity)
+    return bool(entities) and all(entity["state_summary"] == "unavailable" for entity in entities)
+
+
+def _inventory_labels(conn: sqlite3.Connection, node_id: str, attrs: dict) -> str:
+    names = []
+    for edge in conn.execute(
+        "SELECT dst FROM edges WHERE src = ? AND rel = 'has_label' ORDER BY dst",
+        (node_id,),
+    ):
+        row = conn.execute("SELECT name FROM nodes WHERE node_id = ?", (edge["dst"],)).fetchone()
+        names.append(row["name"] if row and row["name"] else edge["dst"].split(":", 1)[-1])
+    if not names:
+        names = [item for item in (attrs.get("labels") or []) if isinstance(item, str)]
+    return "; ".join(sorted(names, key=str.lower))
+
+
+def changes(conn: sqlite3.Connection, since: str | None = None) -> dict:
+    if since:
+        snapshots = conn.execute(
+            "SELECT * FROM snapshots WHERE taken_at >= ? ORDER BY id",
+            (since,),
+        ).fetchall()
+    else:
+        latest = conn.execute("SELECT * FROM snapshots ORDER BY id DESC LIMIT 1").fetchone()
+        snapshots = [latest] if latest else []
+    if not snapshots:
+        return {"snapshots": [], "changes": []}
+    ids = [row["id"] for row in snapshots]
+    placeholders = ",".join("?" for _ in ids)
+    rows = conn.execute(
+        f"""
+        SELECT c.*, n.name AS node_name, n.kind AS node_kind, n.present AS node_present
+        FROM changes c
+        LEFT JOIN nodes n ON n.node_id = c.node_id
+        WHERE c.snapshot_id IN ({placeholders})
+        ORDER BY c.id
+        """,
+        ids,
+    ).fetchall()
+    return {
+        "snapshots": [_snapshot_brief(row) for row in snapshots],
+        "changes": [
+            {
+                "snapshot_id": row["snapshot_id"],
+                "change_type": row["change_type"],
+                "object_type": row["object_type"],
+                "node_id": row["node_id"],
+                "node_name": row["node_name"],
+                "node_kind": row["node_kind"],
+                "summary": row["summary"],
+            }
+            for row in rows
+        ],
+    }
+
+
+def inventory(conn: sqlite3.Connection, today: date | None = None) -> list[dict]:
+    current = today or date.today()
+    rows = []
+    for node in conn.execute(
+        "SELECT * FROM nodes WHERE kind = 'device' ORDER BY present DESC, name COLLATE NOCASE"
+    ):
+        manual = conn.execute("SELECT * FROM manual_fields WHERE node_id = ?", (node["node_id"],)).fetchone()
+        attrs = json.loads(node["attrs_json"] or "{}")
+        area_id = attrs.get("area_id")
+        area_name = None
+        if area_id:
+            area = conn.execute("SELECT name FROM nodes WHERE node_id = ?", (f"area:{area_id}",)).fetchone()
+            area_name = area["name"] if area else None
+        record = {
+            "node_id": node["node_id"],
+            "name": node["name"],
+            "present": bool(node["present"]),
+            "manufacturer": attrs.get("manufacturer") or "",
+            "model": attrs.get("model") or "",
+            "area": area_name or "",
+            "labels": _inventory_labels(conn, node["node_id"], attrs),
+            "ip_address": attrs.get("ip_address") or "",
+            "mac": attrs.get("mac") or "",
+            "serial_number": attrs.get("serial_number") or "",
+            "purchase_date": "",
+            "store": "",
+            "order_number": "",
+            "price": "",
+            "warranty_end": "",
+            "notes": "",
+            "warranty_state": "",
+        }
+        if manual is not None:
+            for key in ("purchase_date", "store", "order_number", "price", "warranty_end", "notes"):
+                record[key] = manual[key] or ""
+            record["warranty_state"] = warranty_state(manual["warranty_end"], current)
+        rows.append(record)
+    return rows
+
+
+def filters(conn: sqlite3.Connection) -> dict:
+    kinds = [row["kind"] for row in conn.execute("SELECT DISTINCT kind FROM nodes WHERE present = 1 ORDER BY kind")]
+    areas = [
+        {"node_id": row["node_id"], "name": row["name"]}
+        for row in conn.execute("SELECT node_id, name FROM nodes WHERE kind = 'area' AND present = 1 ORDER BY name")
+    ]
+    domains = [
+        row["domain"]
+        for row in conn.execute(
+            "SELECT DISTINCT domain FROM nodes WHERE domain IS NOT NULL AND domain != '' AND present = 1 ORDER BY domain"
+        )
+    ]
+    integrations = [
+        {"node_id": row["node_id"], "name": row["name"], "domain": row["domain"]}
+        for row in conn.execute(
+            "SELECT node_id, name, domain FROM nodes WHERE kind = 'integration' AND present = 1 ORDER BY name"
+        )
+    ]
+    return {"kinds": kinds, "areas": areas, "domains": domains, "integrations": integrations}
+
+
+def _lost_ids(conn, nodes, by_src, by_dst, root_id: str) -> set[str]:
+    root = nodes[root_id]
+    kind = root["kind"]
+    device_starts: set[str] = set()
+    extra = {root_id}
+    integrations: list[str] = []
+    if kind == "integration":
+        integrations = [root_id]
+    elif kind == "config_entry":
+        device_starts |= _edge_srcs(by_dst, root_id, "provided_by")
+    elif kind == "device":
+        device_starts.add(root_id)
+    elif kind == "area":
+        device_starts |= {item for item in _edge_srcs(by_dst, root_id, "in_area") if nodes.get(item, {}).get("kind") == "device"}
+        extra |= {item for item in _edge_srcs(by_dst, root_id, "in_area") if nodes.get(item, {}).get("kind") != "device"}
+    elif kind == "floor":
+        for area_id in _edge_srcs(by_dst, root_id, "on_floor"):
+            device_starts |= {item for item in _edge_srcs(by_dst, area_id, "in_area") if nodes.get(item, {}).get("kind") == "device"}
+            extra |= {item for item in _edge_srcs(by_dst, area_id, "in_area") if nodes.get(item, {}).get("kind") != "device"}
+    elif kind == "app":
+        integrations = list(_edge_srcs(by_dst, root_id, "related_app"))
+        extra |= set(integrations)
+    if integrations:
+        for integration_id in integrations:
+            for entry_id in _edge_srcs(by_dst, integration_id, "provided_by"):
+                extra.add(entry_id)
+                device_starts |= {
+                    item for item in _edge_srcs(by_dst, entry_id, "provided_by") if nodes.get(item, {}).get("kind") == "device"
+                }
+    if device_starts:
+        closure = _device_closure(conn, device_starts)
+        extra |= closure
+        for device_id in closure:
+            extra |= _edge_srcs(by_dst, device_id, "belongs_to_device")
+    return {item for item in extra if item in nodes}
+
+
+def _device_closure(conn: sqlite3.Connection, starts: set[str]) -> set[str]:
+    _reseed(conn, starts)
+    rows = conn.execute(
+        """
+        WITH RECURSIVE down(node_id, path) AS (
+            SELECT node_id, char(31) || node_id || char(31) FROM seed_nodes
+            UNION ALL
+            SELECT e.src, down.path || e.src || char(31)
+            FROM down
+            JOIN edges e ON e.dst = down.node_id
+            WHERE e.rel IN ('via_device', 'child_of')
+              AND instr(down.path, char(31) || e.src || char(31)) = 0
+        )
+        SELECT DISTINCT node_id FROM down
+        """
+    ).fetchall()
+    return {row["node_id"] for row in rows}
+
+
+def _impact_walk(conn: sqlite3.Connection, seeds: set[str]) -> dict[str, dict]:
+    """Who depends on the seeds, following every link except navigation.
+
+    The walk is the whole chain. A page that shows a sensor several steps
+    away stays in the result. A page that only navigates to another page does
+    not, even when that hop would have been a shorter path.
+    """
+    if not seeds:
+        return {}
+    dependers: dict[str, list] = defaultdict(list)
+    for row in conn.execute(
+        """
+        SELECT depender, dependency, rel, confidence, where_found, detail
+        FROM depends
+        WHERE rel != 'navigates_to'
+        """
+    ):
+        dependers[row["dependency"]].append(row)
+
+    depth_of = {seed: 0 for seed in seeds}
+    chosen: dict[str, sqlite3.Row] = {}
+    queue: deque[str] = deque(seeds)
+    while queue:
+        current = queue.popleft()
+        nxt_depth = depth_of[current] + 1
+        for row in dependers.get(current, ()):
+            nxt = row["depender"]
+            if not nxt or nxt in seeds:
+                continue
+            have = depth_of.get(nxt)
+            if have is None:
+                depth_of[nxt] = nxt_depth
+                chosen[nxt] = row
+                queue.append(nxt)
+                continue
+            if have == nxt_depth and _CONFIDENCE_RANK.get(row["confidence"], 0) > _CONFIDENCE_RANK.get(
+                chosen[nxt]["confidence"], 0
+            ):
+                chosen[nxt] = row
+    return {
+        node_id: {
+            "node_id": node_id,
+            "depth": depth_of[node_id],
+            "rel": row["rel"],
+            "confidence": row["confidence"],
+            "where_found": row["where_found"],
+            "detail": row["detail"],
+        }
+        for node_id, row in chosen.items()
+    }
+
+
+def _navigation_links(nodes: dict, by_dst: dict, affected: set[str]) -> list[dict]:
+    """Pages that reach an affected page by navigation, including through other links.
+
+    This stays out of what breaks. Hop count is the depth, and the path is the
+    pages from here to the affected one. Cycles stop, and the walk ends at
+    ``_NAV_LINK_HOPS``.
+    """
+    found: list[dict] = []
+    seen = set(affected)
+    queue: deque[tuple[str, int, list[str]]] = deque()
+    for node_id in affected:
+        node = nodes.get(node_id)
+        if node is None:
+            continue
+        queue.append((node_id, 0, [node["name"] or node_id]))
+    while queue:
+        current, depth, path = queue.popleft()
+        if depth >= _NAV_LINK_HOPS:
+            continue
+        for edge in by_dst.get(current, []):
+            if edge["rel"] != "navigates_to":
+                continue
+            src = edge["src"]
+            if src in seen or src not in nodes:
+                continue
+            seen.add(src)
+            hops = depth + 1
+            found.append(
+                {
+                    "node_id": src,
+                    "depth": hops,
+                    "rel": "navigates_to",
+                    "confidence": edge["confidence"],
+                    "where_found": edge["where_found"],
+                    "detail": " → ".join(path),
+                }
+            )
+            src_name = nodes[src]["name"] or src
+            queue.append((src, hops, [src_name, *path]))
+    return [_impact_row(nodes, item) for item in found]
+
+
+def _expand_affected_integrations(conn, nodes, by_src, by_dst, lost_ids, direct, chain) -> None:
+    seen = {item["node_id"] for item in direct + chain} | lost_ids
+    integrations = [
+        item["node_id"]
+        for item in direct + chain
+        if nodes.get(item["node_id"], {}).get("kind") == "integration"
+    ]
+    for integration_id in integrations:
+        hardware = _lost_ids(conn, nodes, by_src, by_dst, integration_id) - {integration_id}
+        for node_id in hardware:
+            if node_id in seen or nodes.get(node_id, {}).get("kind") in {"integration", "config_entry"}:
+                continue
+            seen.add(node_id)
+            chain.append(
+                {
+                    "node_id": node_id,
+                    "depth": 2,
+                    "rel": "provided_by",
+                    "confidence": "explicit",
+                    "where_found": "registry",
+                    "detail": nodes[integration_id]["name"],
+                }
+            )
+
+
+def _add_event_listeners(nodes, by_src, by_dst, lost_ids, direct, chain) -> None:
+    affected = {item["node_id"] for item in direct + chain}
+    firers = lost_ids | affected
+    seen = set(firers)
+    for node_id in list(firers):
+        for edge in by_src.get(node_id, []):
+            if edge["rel"] != "fires_event":
+                continue
+            for listen in by_dst.get(edge["dst"], []):
+                if listen["rel"] != "listens_event" or listen["src"] in seen:
+                    continue
+                seen.add(listen["src"])
+                chain.append(
+                    {
+                        "node_id": listen["src"],
+                        "depth": 2,
+                        "rel": "listens_event",
+                        "confidence": listen["confidence"],
+                        "where_found": listen["where_found"],
+                        "detail": nodes.get(edge["dst"], {}).get("name") or "",
+                    }
+                )
+
+
+def _unused(conn: sqlite3.Connection) -> dict:
+    depended: set[str] = set()
+    for row in conn.execute(
+        """
+        SELECT src, dst, rel FROM edges
+        WHERE rel IN (
+            'triggers', 'checks', 'controls', 'calls', 'reads_in_template',
+            'listens_event', 'navigates_to', 'based_on', 'shown_on', 'member_of'
+        )
+        """
+    ):
+        if row["rel"] in {"shown_on", "member_of"}:
+            depended.add(row["src"])
+        else:
+            depended.add(row["dst"])
+    hints = []
+    entity_count = 0
+    for row in conn.execute(
+        """
+        SELECT * FROM nodes
+        WHERE present = 1
+          AND COALESCE(state_summary, '') != 'disabled'
+          AND COALESCE(json_extract(attrs_json, '$.entity_category'), '') NOT IN ('diagnostic', 'config')
+        """
+    ):
+        if row["node_id"] in depended:
+            continue
+        if row["kind"] in {"helper", "script", "scene"}:
+            hints.append(_brief(row))
+        elif row["kind"] == "entity":
+            entity_count += 1
+    hints.sort(key=lambda item: (item["kind"], item["name"].lower()))
+    return {"hints": hints[:8], "hint_count": len(hints), "entities": entity_count}
+
+
+def _area_closure(nodes, by_src, by_dst, area_id: str) -> set[str]:
+    found = {area_id}
+    devices = set()
+    for edge in by_dst.get(area_id, []):
+        if edge["rel"] == "in_area":
+            found.add(edge["src"])
+            if nodes.get(edge["src"], {}).get("kind") == "device":
+                devices.add(edge["src"])
+    for device_id in devices:
+        for edge in by_dst.get(device_id, []):
+            if edge["rel"] == "belongs_to_device":
+                found.add(edge["src"])
+    return found
+
+
+def _integration_closure(nodes, by_src, by_dst, integration_id: str) -> set[str]:
+    found = {integration_id}
+    if not integration_id.startswith("integration:"):
+        for node in nodes.values():
+            if node["kind"] == "integration" and node["domain"] == integration_id:
+                integration_id = node["node_id"]
+                found.add(integration_id)
+                break
+    entries = []
+    for edge in by_dst.get(integration_id, []):
+        if edge["rel"] == "provided_by":
+            found.add(edge["src"])
+            entries.append(edge["src"])
+    devices = []
+    for entry_id in entries:
+        for edge in by_dst.get(entry_id, []):
+            if edge["rel"] == "provided_by":
+                found.add(edge["src"])
+                if nodes.get(edge["src"], {}).get("kind") == "device":
+                    devices.append(edge["src"])
+    for device_id in devices:
+        for edge in by_dst.get(device_id, []):
+            if edge["rel"] == "belongs_to_device":
+                found.add(edge["src"])
+        for edge in by_dst.get(device_id, []):
+            if edge["rel"] in {"via_device", "child_of"}:
+                found.add(edge["src"])
+    domain = nodes.get(integration_id, {}).get("domain")
+    if domain:
+        for node in nodes.values():
+            if node["platform"] == domain or node["domain"] == domain and node["kind"] == "integration":
+                found.add(node["node_id"])
+    return found
+
+
+def _index(conn: sqlite3.Connection):
+    nodes = {}
+    for row in conn.execute("SELECT * FROM nodes"):
+        nodes[row["node_id"]] = _full(row)
+    by_src: dict[str, list] = defaultdict(list)
+    by_dst: dict[str, list] = defaultdict(list)
+    for row in conn.execute("SELECT * FROM edges"):
+        edge = dict(row)
+        by_src[edge["src"]].append(edge)
+        by_dst[edge["dst"]].append(edge)
+    return nodes, by_src, by_dst
+
+
+def _reseed(conn: sqlite3.Connection, ids: set[str]) -> None:
+    conn.execute("DROP TABLE IF EXISTS seed_nodes")
+    conn.execute("CREATE TEMP TABLE seed_nodes (node_id TEXT PRIMARY KEY)")
+    conn.executemany("INSERT INTO seed_nodes(node_id) VALUES (?)", [(item,) for item in ids])
+
+
+def _edge_srcs(by_dst, dst: str, rel: str) -> set[str]:
+    return {edge["src"] for edge in by_dst.get(dst, []) if edge["rel"] == rel}
+
+
+def _full(row) -> dict:
+    if isinstance(row, sqlite3.Row):
+        attrs = json.loads(row["attrs_json"] or "{}")
+        return {
+            "node_id": row["node_id"],
+            "kind": row["kind"],
+            "name": row["name"] or row["node_id"],
+            "domain": row["domain"],
+            "platform": row["platform"],
+            "state_summary": row["state_summary"],
+            "present": bool(row["present"]),
+            "first_seen": row["first_seen"],
+            "last_seen": row["last_seen"],
+            "attrs": attrs,
+        }
+    return {
+        "node_id": row["node_id"],
+        "kind": row["kind"],
+        "name": row["name"],
+        "domain": row["domain"],
+        "platform": row["platform"],
+        "state_summary": row["state_summary"],
+        "present": row["present"],
+        "first_seen": row.get("first_seen"),
+        "last_seen": row.get("last_seen"),
+        "attrs": row.get("attrs") or {},
+    }
+
+
+def _brief(row) -> dict:
+    full = _full(row) if not isinstance(row, dict) or "attrs" not in row else row
+    return {
+        "node_id": full["node_id"],
+        "kind": full["kind"],
+        "name": full["name"],
+        "domain": full["domain"],
+        "platform": full["platform"],
+        "state_summary": full["state_summary"],
+        "present": full["present"],
+    }
+
+
+def _link(other: dict, edge) -> dict:
+    rel = edge["rel"]
+    confidence = edge["confidence"] or "explicit"
+    return {
+        "node": _brief(other),
+        "rel": rel,
+        "rel_label": rel_label(rel),
+        "where_found": edge["where_found"],
+        "confidence": confidence,
+        "confidence_label": CONFIDENCE_LABELS.get(confidence, confidence),
+        "detail": edge["detail"] or "",
+    }
+
+
+def _sorted_links(links: list[dict]) -> list[dict]:
+    return sorted(links, key=lambda item: (item["rel"], item["node"]["kind"], item["node"]["name"].lower()))
+
+
+def _impact_row(nodes: dict, item: dict) -> dict:
+    confidence = item.get("confidence") or "explicit"
+    return {
+        "node": _brief(nodes[item["node_id"]]),
+        "depth": item["depth"],
+        "rel": item["rel"],
+        "rel_label": rel_label(item["rel"]),
+        "confidence": confidence,
+        "confidence_label": CONFIDENCE_LABELS.get(confidence, confidence),
+        "where_found": item.get("where_found") or "",
+        "detail": item.get("detail") or "",
+    }
+
+
+def _impact_sort(row: dict):
+    return (_kind_rank(row["node"]["kind"]), row["node"]["name"].lower())
+
+
+def _kind_rank(kind: str) -> int:
+    try:
+        return _KIND_ORDER.index(kind)
+    except ValueError:
+        return len(_KIND_ORDER)
+
+
+def _impact_summary(root: dict, lost: list[dict], direct: list[dict], chain: list[dict]) -> str:
+    subject = root["name"]
+    parts = []
+    if lost:
+        parts.append(f"{_count_phrase(lost)} {'goes' if len(lost) == 1 else 'go'} offline with it")
+    if direct:
+        parts.append(
+            f"{_count_phrase(direct)} {'is' if len(direct) == 1 else 'are'} affected directly"
+        )
+    else:
+        parts.append("nothing recorded is affected directly")
+    if chain:
+        parts.append(
+            f"{_count_phrase(chain)} {'is' if len(chain) == 1 else 'are'} affected further along the chain"
+        )
+    if len(parts) == 1:
+        body = parts[0]
+    else:
+        body = ", ".join(parts[:-1]) + ", and " + parts[-1]
+    return f"If {subject} goes away, {body}."
+
+
+def _count_phrase(nodes: list[dict]) -> str:
+    counts: dict[str, int] = defaultdict(int)
+    for node in nodes:
+        kind = node["kind"] if "kind" in node else node["node"]["kind"]
+        counts[kind] += 1
+    labels = {
+        "automation": "automation",
+        "script": "script",
+        "scene": "scene",
+        "helper": "helper",
+        "dashboard": "dashboard",
+        "view": "dashboard view",
+        "entity": "entity",
+        "device": "device",
+        "integration": "integration",
+        "config_entry": "config entry",
+        "app": "app",
+        "area": "area",
+        "event": "event",
+    }
+    bits = []
+    for kind, count in sorted(counts.items(), key=lambda item: _kind_rank(item[0])):
+        label = labels.get(kind, kind)
+        if count != 1:
+            label = {
+                "entity": "entities",
+                "dashboard view": "dashboard views",
+                "config entry": "config entries",
+            }.get(label, label + "s")
+        bits.append(f"{count} {label}")
+    return _join(bits)
+
+
+def _join(bits: list[str]) -> str:
+    if not bits:
+        return "nothing"
+    if len(bits) == 1:
+        return bits[0]
+    return ", ".join(bits[:-1]) + " and " + bits[-1]
+
+
+def _involved_group(rel: str, node: dict) -> str:
+    if node["kind"] == "dynamic":
+        return "dynamic"
+    if rel == "triggers":
+        return "triggers"
+    if rel == "checks":
+        return "conditions"
+    if rel == "calls":
+        return "scripts"
+    if rel == "reads_in_template":
+        return "templates"
+    if rel in {"fires_event", "listens_event"}:
+        return "events"
+    if rel == "based_on":
+        return "blueprints"
+    if rel == "controls" and node["kind"] == "scene":
+        return "scenes"
+    if rel == "navigates_to":
+        return "dashboards"
+    if rel == "depends_on":
+        return "integrations"
+    if rel == "related_app":
+        return "apps"
+    return "actions"
+
+
+def _involved_summary(root: dict, groups: dict) -> str:
+    def count(key: str) -> int:
+        return len(groups.get(key) or [])
+
+    bits = []
+    if count("scripts"):
+        bits.append(f"{count('scripts')} scripts")
+    entityish = count("triggers") + count("conditions") + count("actions") + count("templates")
+    if entityish:
+        bits.append(f"{entityish} entity references")
+    if count("devices"):
+        bits.append(f"{count('devices')} devices")
+    if count("integrations"):
+        bits.append(f"{count('integrations')} integrations")
+    if count("dashboards"):
+        bits.append(f"{count('dashboards')} dashboard items")
+    if count("dynamic"):
+        bits.append(f"{count('dynamic')} dynamic references that were not guessed")
+    if not bits:
+        return f"Nothing else is recorded for {root['name']}."
+    return f"Everything involved in {root['name']}: " + _join(bits) + "."
+
+
+def _snapshot_brief(row) -> dict | None:
+    if row is None:
+        return None
+    return {
+        "id": row["id"],
+        "taken_at": row["taken_at"],
+        "ha_version": row["ha_version"],
+        "duration_ms": row["duration_ms"],
+        "counts": json.loads(row["counts_json"] or "{}"),
+        "warnings": json.loads(row["warnings_json"] or "[]"),
+    }

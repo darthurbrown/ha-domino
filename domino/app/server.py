@@ -1,0 +1,407 @@
+"""Web UI and JSON API, served through Home Assistant ingress."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import re
+from contextlib import asynccontextmanager
+from datetime import date, datetime, timedelta
+from html import escape
+from pathlib import Path
+
+from fastapi import FastAPI, Request
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, Response
+from fastapi.staticfiles import StaticFiles
+
+from . import __version__
+from .db import Database
+from .graph import ha_path
+from .inventory import InventoryError, clean_manual, export_csv, import_csv
+from .privacy import mask_text, mask_value
+from .queries import (
+    changes,
+    filters,
+    findings,
+    impact,
+    inventory,
+    involved,
+    node_detail,
+    overview,
+    parse_expected_offline_labels,
+    expected_offline_label_ids,
+    resolve_node_id,
+    search,
+)
+
+log = logging.getLogger("domino")
+
+WEB_DIR = Path(__file__).resolve().parent.parent / "web"
+SUPERVISOR_IP = "172.30.32.2"
+_PREFIX = re.compile(r"/[A-Za-z0-9_./-]*")
+_TIME = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
+
+_refresh_lock = asyncio.Lock()
+
+
+def create_app(
+    *,
+    db: Database,
+    dev: bool,
+    refresher,
+    enable_scheduler: bool = True,
+    mode: str | None = None,
+) -> FastAPI:
+    if mode is None:
+        mode = "dev" if dev else "ingress"
+    # Ingress is the only mode that sits behind the Supervisor proxy.
+    # Standalone mode is bound to localhost and must accept that connection.
+    ingress = mode == "ingress"
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        stop = asyncio.Event()
+        task = None
+        if enable_scheduler and not dev:
+            task = asyncio.create_task(_scheduler(db, refresher, stop))
+            if db.snapshot_count() == 0:
+                asyncio.create_task(_refresh_background(db, refresher))
+        yield
+        stop.set()
+        if task is not None:
+            await task
+
+    app = FastAPI(title="Domino", version=__version__, lifespan=lifespan, docs_url=None, redoc_url=None)
+    app.state.db = db
+    app.state.dev = dev
+    app.state.refresher = refresher
+
+    @app.middleware("http")
+    async def guard_and_headers(request: Request, call_next):
+        if ingress:
+            host = request.client.host if request.client else ""
+            if host.startswith("::ffff:"):
+                host = host[7:]
+            if host != SUPERVISOR_IP:
+                return PlainTextResponse("Forbidden\n", status_code=403)
+        response = await call_next(request)
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'self'; style-src 'self'; img-src 'self' data:; "
+            "script-src 'self'; base-uri 'self'; form-action 'self'"
+        )
+        response.headers["Referrer-Policy"] = "no-referrer"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+    @app.get("/", response_class=HTMLResponse)
+    def index(request: Request):
+        base = _base_href(request)
+        html = (WEB_DIR / "index.html").read_text(encoding="utf-8")
+        html = html.replace("{{BASE}}", escape(base, quote=True))
+        return HTMLResponse(html)
+
+    @app.get("/api/health")
+    def health():
+        return {"ok": True, "version": __version__, "dev": dev, "mode": mode}
+
+    @app.get("/api/status")
+    def status():
+        return _read(db, lambda conn: _status(db, dev, mode))
+
+    @app.get("/api/overview")
+    def overview_route():
+        return _present(_read(db, overview), _privacy(db))
+
+    @app.get("/api/findings")
+    def findings_route():
+        return _present(_read(db, findings), _privacy(db))
+
+    @app.get("/api/filters")
+    def filters_route():
+        return _present(_read(db, filters), _privacy(db))
+
+    @app.get("/api/search")
+    def search_route(
+        q: str = "",
+        kind: str = "",
+        area: str = "",
+        domain: str = "",
+        integration: str = "",
+        include_missing: bool = False,
+    ):
+        privacy = _privacy(db)
+
+        def run(conn):
+            return search(
+                conn,
+                q=q,
+                kind=kind,
+                area=resolve_node_id(conn, area) if privacy else area,
+                domain=domain,
+                integration=resolve_node_id(conn, integration) if privacy else integration,
+                include_missing=include_missing,
+                privacy=privacy,
+            )
+
+        return _present(_read(db, run), privacy)
+
+    @app.get("/api/node")
+    def node_route(id: str):
+        privacy = _privacy(db)
+        result = _read(db, lambda conn: node_detail(conn, resolve_node_id(conn, id) if privacy else id))
+        if result is None:
+            return JSONResponse({"error": "Not found"}, status_code=404)
+        result["node"]["ha_path"] = ha_path(result["node"]["kind"], result["node"]["domain"], result["node"]["attrs"])
+        return _present(result, privacy)
+
+    @app.get("/api/impact")
+    def impact_route(id: str):
+        privacy = _privacy(db)
+        result = _read(db, lambda conn: impact(conn, resolve_node_id(conn, id) if privacy else id))
+        if result is None:
+            return JSONResponse({"error": "Not found"}, status_code=404)
+        result["root"]["ha_path"] = ha_path(result["root"]["kind"], result["root"]["domain"], result["root"]["attrs"])
+        return _present(result, privacy)
+
+    @app.get("/api/involved")
+    def involved_route(id: str):
+        privacy = _privacy(db)
+        result = _read(db, lambda conn: involved(conn, resolve_node_id(conn, id) if privacy else id))
+        if result is None:
+            return JSONResponse({"error": "Not found"}, status_code=404)
+        result["root"]["ha_path"] = ha_path(result["root"]["kind"], result["root"]["domain"], result["root"]["attrs"])
+        return _present(result, privacy)
+
+    @app.get("/api/changes")
+    def changes_route(since: str | None = None):
+        if since:
+            try:
+                datetime.fromisoformat(since.replace("Z", "+00:00"))
+            except ValueError:
+                return JSONResponse({"error": "since must be an ISO date"}, status_code=400)
+        return _present(_read(db, lambda conn: changes(conn, since)), _privacy(db))
+
+    @app.get("/api/inventory")
+    def inventory_route():
+        return _present({"devices": _read(db, inventory)}, _privacy(db))
+
+    @app.put("/api/inventory")
+    async def inventory_save(request: Request):
+        body = await request.json()
+        node_id = str(body.get("node_id") or "")
+        privacy = _privacy(db)
+
+        def lookup(conn):
+            resolved = resolve_node_id(conn, node_id) if privacy else node_id
+            row = conn.execute("SELECT kind FROM nodes WHERE node_id = ?", (resolved,)).fetchone()
+            return resolved, row
+
+        resolved, node = _read(db, lookup)
+        if node is None or node["kind"] != "device":
+            return JSONResponse({"error": "Purchase details can be stored on a device"}, status_code=404)
+        try:
+            fields = clean_manual(body)
+        except (InventoryError, ValueError) as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+        db.upsert_manual(resolved, fields)
+        return {"ok": True, "node_id": mask_text(resolved) if privacy else resolved}
+
+    @app.get("/api/inventory.csv")
+    def inventory_export():
+        privacy = _privacy(db)
+        text = export_csv(_read(db, inventory), privacy=privacy)
+        return Response(
+            content=text,
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": "attachment; filename=domino-inventory.csv"},
+        )
+
+    @app.post("/api/inventory/import")
+    async def inventory_import(request: Request):
+        body = await request.json()
+        text = body.get("csv")
+        if not isinstance(text, str) or not text.strip():
+            return JSONResponse({"error": "csv is required"}, status_code=400)
+        devices = _read(db, inventory)
+        try:
+            result = import_csv(text, devices)
+        except InventoryError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+        for item in result["updated"]:
+            existing = db.manual_for(item["node_id"]) or {field: "" for field in (
+                "purchase_date", "store", "order_number", "price", "warranty_end", "notes"
+            )}
+            merged = {field: existing.get(field, "") for field in (
+                "purchase_date", "store", "order_number", "price", "warranty_end", "notes"
+            )}
+            merged.update(item["fields"])
+            db.upsert_manual(item["node_id"], clean_manual(merged))
+        return {
+            "updated": len(result["updated"]),
+            "unmatched": result["unmatched"],
+            "errors": result["errors"],
+        }
+
+    @app.get("/api/settings")
+    def settings_route():
+        return _status(db, dev, mode)
+
+    @app.put("/api/settings")
+    async def settings_save(request: Request):
+        body = await request.json()
+        if "privacy_mode" in body:
+            db.set_setting("privacy_mode", "1" if body["privacy_mode"] else "0")
+        if "refresh_time" in body:
+            value = str(body["refresh_time"]).strip()
+            if not _TIME.match(value):
+                return JSONResponse({"error": "Refresh time must be HH:MM"}, status_code=400)
+            db.set_setting("refresh_time", value)
+        if "expected_offline_labels" in body:
+            try:
+                labels = parse_expected_offline_labels(body["expected_offline_labels"])
+            except ValueError as exc:
+                return JSONResponse({"error": str(exc)}, status_code=400)
+            db.set_setting("expected_offline_labels", json.dumps(labels))
+        return _status(db, dev, mode)
+
+    @app.post("/api/refresh")
+    async def refresh_route():
+        if _refresh_lock.locked():
+            return JSONResponse({"error": "A refresh is already running"}, status_code=409)
+        try:
+            result = await _refresh(db, refresher)
+        except Exception as exc:  # noqa: BLE001 - the message is already scrubbed by the client
+            log.warning("refresh failed: %s", type(exc).__name__)
+            db.set_setting("last_error", "The last refresh could not reach Home Assistant.")
+            return JSONResponse({"error": "Refresh failed. The previous map is unchanged."}, status_code=502)
+        return result
+
+    app.mount("/static", StaticFiles(directory=WEB_DIR / "static"), name="static")
+    return app
+
+
+def _read(db: Database, fn):
+    with db._lock:
+        return fn(db._conn)
+
+
+def _privacy(db: Database) -> bool:
+    return db.get_setting("privacy_mode", "0") == "1"
+
+
+def _expected_offline_labels(db: Database) -> list[str]:
+    return _read(db, expected_offline_label_ids)
+
+
+def _status(db: Database, dev: bool, mode: str) -> dict:
+    snapshot = _read(db, lambda conn: conn.execute("SELECT * FROM snapshots ORDER BY id DESC LIMIT 1").fetchone())
+    return {
+        "version": __version__,
+        "dev": dev,
+        "mode": mode,
+        "privacy_mode": _privacy(db),
+        "refresh_time": db.get_setting("refresh_time", "03:00"),
+        "expected_offline_labels": _expected_offline_labels(db),
+        "last_error": db.get_setting("last_error", ""),
+        "ha_version": snapshot["ha_version"] if snapshot else "",
+        "last_refresh": snapshot["taken_at"] if snapshot else "",
+        "demo_name": "Cedar House" if mode == "dev" else "",
+    }
+
+
+_SENSITIVE_FIELDS = frozenset({"ip_address", "ip", "mac", "macs", "serial_number", "serial"})
+
+
+def _present(value, privacy: bool):
+    if isinstance(value, dict):
+        presented = {}
+        for key, item in value.items():
+            if key == "attrs" and isinstance(item, dict):
+                presented[key] = mask_value(key, item, privacy=privacy)
+            elif key in _SENSITIVE_FIELDS:
+                presented[key] = mask_value(key, item, privacy=privacy)
+            elif isinstance(item, str):
+                presented[key] = mask_text(item) if privacy else item
+            else:
+                presented[key] = _present(item, privacy)
+        if "kind" in presented and "node_id" in presented and "ha_path" not in presented and "attrs" in presented:
+            path = ha_path(presented["kind"], presented.get("domain"), presented["attrs"])
+            if privacy and isinstance(path, str):
+                path = mask_text(path)
+            presented["ha_path"] = path
+        return presented
+    if isinstance(value, list):
+        return [_present(item, privacy) for item in value]
+    if isinstance(value, str) and privacy:
+        return mask_text(value)
+    return value
+
+
+def _base_href(request: Request) -> str:
+    forwarded = request.headers.get("x-forwarded-prefix")
+    ingress = request.headers.get("x-ingress-path")
+    raw = forwarded if forwarded else (ingress or "")
+    raw = raw.strip()
+    if not raw:
+        return "./"
+    if not _PREFIX.fullmatch(raw):
+        return "./"
+    return raw.rstrip("/") + "/"
+
+
+async def _refresh(db: Database, refresher) -> dict:
+    async with _refresh_lock:
+        started = datetime.now()
+        raw = await refresher()
+        from .graph import build_graph
+
+        nodes, edges, warnings = build_graph(raw)
+        elapsed = int((datetime.now() - started).total_seconds() * 1000)
+        result = await asyncio.to_thread(
+            db.apply_snapshot,
+            nodes,
+            edges,
+            ha_version=raw.get("ha_version"),
+            duration_ms=elapsed,
+            warnings=warnings,
+            record_changes=db.snapshot_count() > 0,
+        )
+        db.set_setting("last_error", "")
+        return result
+
+
+async def _refresh_background(db: Database, refresher) -> None:
+    """A startup refresh. The error text can carry the Home Assistant address."""
+    try:
+        await _refresh(db, refresher)
+    except Exception:
+        log.warning("refresh failed")
+        db.set_setting("last_error", "The last refresh could not reach Home Assistant.")
+
+
+async def _scheduler(db: Database, refresher, stop: asyncio.Event) -> None:
+    while not stop.is_set():
+        delay = _seconds_until(db.get_setting("refresh_time", "03:00") or "03:00")
+        try:
+            await asyncio.wait_for(stop.wait(), timeout=max(delay, 1))
+            return
+        except asyncio.TimeoutError:
+            pass
+        try:
+            await _refresh(db, refresher)
+            log.info("nightly refresh finished")
+        except Exception:
+            log.warning("nightly refresh failed")
+            db.set_setting("last_error", "The nightly refresh could not reach Home Assistant.")
+
+
+def _seconds_until(hhmm: str) -> float:
+    if not _TIME.match(hhmm):
+        hhmm = "03:00"
+    hour, minute = (int(part) for part in hhmm.split(":"))
+    now = datetime.now().astimezone()
+    target = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    if target <= now:
+        target += timedelta(days=1)
+    return (target - now).total_seconds()

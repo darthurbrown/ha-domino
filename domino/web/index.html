@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Domino</title>
+  <base href="{{BASE}}">
+  <link rel="stylesheet" href="static/app.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand-row">
+      <a class="brand" href="#/">Domino</a>
+      <span id="demo-pill" class="pill demo hidden"></span>
+    </div>
+    <form id="search-form" class="search" role="search">
+      <label class="sr-only" for="q">Search</label>
+      <input id="q" type="search" name="q" placeholder="Search the map" autocomplete="off">
+    </form>
+    <nav class="nav" aria-label="Sections">
+      <a href="#/" data-nav="overview">Overview</a>
+      <a href="#/health" data-nav="health">Health</a>
+      <a href="#/findings" data-nav="findings">Findings</a>
+      <a href="#/search" data-nav="search">Search</a>
+      <a href="#/changes" data-nav="changes">Changes</a>
+      <a href="#/inventory" data-nav="inventory">Inventory</a>
+      <a href="#/settings" data-nav="settings">Settings</a>
+    </nav>
+    <div class="tools">
+      <button type="button" id="privacy" class="tool" aria-pressed="false">Share mode</button>
+      <button type="button" id="theme" class="tool">Theme</button>
+      <button type="button" id="refresh" class="tool accent">Refresh</button>
+    </div>
+  </header>
+  <p id="status-line" class="status-line"></p>
+  <p id="privacy-banner" class="banner hidden">Share mode is on. IP and MAC addresses are masked in ids, paths, states and exports. Serial numbers are masked too. Product codes are left as written.</p>
+  <p id="error-banner" class="banner warn hidden"></p>
+  <main id="main" class="main"></main>
+  <footer class="footer">Read-only. This app never changes Home Assistant.</footer>
+  <dialog id="editor"></dialog>
+  <script src="static/app.js"></script>
+</body>
+</html>

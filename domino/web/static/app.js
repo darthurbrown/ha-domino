@@ -1,0 +1,833 @@
+const KIND_LABEL = {
+  device: "Device",
+  entity: "Entity",
+  automation: "Automation",
+  script: "Script",
+  scene: "Scene",
+  helper: "Helper",
+  area: "Area",
+  floor: "Floor",
+  label: "Label",
+  integration: "Integration",
+  config_entry: "Config entry",
+  dashboard: "Dashboard",
+  view: "Dashboard view",
+  app: "App",
+  blueprint: "Blueprint",
+  person: "Person",
+  zone: "Zone",
+  event: "Event",
+  dynamic: "Dynamic",
+};
+
+const KIND_ORDER = [
+  "device", "entity", "automation", "script", "scene", "helper", "person", "zone",
+  "area", "floor", "label", "integration", "config_entry", "dashboard", "view",
+  "app", "blueprint", "event",
+];
+
+const GROUP_LABEL = {
+  triggers: "Triggers",
+  conditions: "Conditions",
+  actions: "Actions",
+  templates: "Read inside templates",
+  scripts: "Scripts called",
+  scenes: "Scenes",
+  events: "Events",
+  dynamic: "Dynamic references, not guessed",
+  helpers: "Helpers",
+  devices: "Devices",
+  integrations: "Integrations",
+  areas: "Areas",
+  apps: "Apps",
+  dashboards: "Dashboards",
+  blueprints: "Blueprints",
+};
+
+const CHANGE_LABEL = {
+  added: "Added",
+  removed: "Removed",
+  updated: "Updated",
+  unavailable: "Became unavailable",
+  edge_added: "New relationship",
+  edge_removed: "Relationship removed",
+};
+
+let status = null;
+
+const main = document.querySelector("#main");
+const searchInput = document.querySelector("#q");
+
+function esc(value) {
+  return String(value ?? "").replace(/[&<>"']/g, (ch) => ({
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    '"': "&quot;",
+    "'": "&#39;",
+  }[ch]));
+}
+
+function kindLabel(kind) {
+  return KIND_LABEL[kind] || kind || "";
+}
+
+function pluralKind(kind, count) {
+  const label = kindLabel(kind);
+  if (Number(count) === 1) return label;
+  if (label === "Entity") return "Entities";
+  if (label === "Config entry") return "Config entries";
+  if (label.endsWith("y") && !label.endsWith("ay")) return `${label.slice(0, -1)}ies`;
+  return `${label}s`;
+}
+
+function when(iso) {
+  if (!iso) return "";
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  return date.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+}
+
+function itemHref(nodeId) {
+  return `#/item/${encodeURIComponent(nodeId)}`;
+}
+
+function chip(kind) {
+  return `<span class="chip">${esc(kindLabel(kind))}</span>`;
+}
+
+function stateBadge(state) {
+  if (!state) return "";
+  const slug = String(state).replace(/[^a-z0-9_]+/gi, "_");
+  return `<span class="badge state-${esc(slug)}">${esc(state)}</span>`;
+}
+
+function confidenceBadge(item) {
+  if (!item || !item.confidence || item.confidence === "explicit") return "";
+  return `<span class="badge conf-${esc(item.confidence)}">${esc(item.confidence_label || item.confidence)}</span>`;
+}
+
+function nodeLink(node) {
+  if (!node) return "";
+  const missing = node.present === false ? " <span class=\"meta\">not in the latest refresh</span>" : "";
+  return `<a href="${itemHref(node.node_id)}">${esc(node.name)}</a> ${chip(node.kind)}${stateBadge(node.state_summary) ? " " + stateBadge(node.state_summary) : ""}${missing}`;
+}
+
+function haLink(path) {
+  if (!path) return "";
+  return `<a href="${esc(path)}" target="_top" rel="noopener">Open in Home Assistant</a>`;
+}
+
+async function api(path, options) {
+  const response = await fetch(path, options);
+  const type = response.headers.get("content-type") || "";
+  const body = type.includes("json") ? await response.json() : await response.text();
+  if (!response.ok) {
+    const message = body && body.error ? body.error : "Request failed";
+    throw new Error(message);
+  }
+  return body;
+}
+
+function parseHash() {
+  const raw = (location.hash || "#/").replace(/^#/, "");
+  const splitAt = raw.indexOf("?");
+  const path = splitAt === -1 ? raw : raw.slice(0, splitAt);
+  const params = new URLSearchParams(splitAt === -1 ? "" : raw.slice(splitAt + 1));
+  return { parts: path.split("/").filter(Boolean), params };
+}
+
+function go(hash) {
+  if (location.hash === hash) route();
+  else location.hash = hash;
+}
+
+function setNav(name) {
+  document.querySelectorAll(".nav a").forEach((link) => {
+    if (link.dataset.nav === name) link.setAttribute("aria-current", "page");
+    else link.removeAttribute("aria-current");
+  });
+}
+
+function showError(message) {
+  const banner = document.querySelector("#error-banner");
+  if (!message) {
+    banner.classList.add("hidden");
+    banner.textContent = "";
+    return;
+  }
+  banner.textContent = message;
+  banner.classList.remove("hidden");
+}
+
+async function loadStatus() {
+  status = await api("api/status");
+  const pill = document.querySelector("#demo-pill");
+  if (status.demo_name) {
+    pill.textContent = status.demo_name;
+    pill.classList.remove("hidden");
+  } else {
+    pill.classList.add("hidden");
+  }
+  const privacy = document.querySelector("#privacy");
+  privacy.setAttribute("aria-pressed", status.privacy_mode ? "true" : "false");
+  privacy.textContent = status.privacy_mode ? "Sharing" : "Share mode";
+  document.querySelector("#privacy-banner").classList.toggle("hidden", !status.privacy_mode);
+  const bits = [];
+  if (status.ha_version) bits.push(`Home Assistant ${status.ha_version}`);
+  if (status.last_refresh) bits.push(`refreshed ${when(status.last_refresh)}`);
+  if (status.refresh_time) bits.push(`nightly at ${status.refresh_time}`);
+  document.querySelector("#status-line").textContent = bits.join(" · ");
+  showError(status.last_error || "");
+}
+
+function page(title, body, nav) {
+  document.title = title ? `${title} · Domino` : "Domino";
+  setNav(nav || "");
+  if ((nav || "") !== "search") searchInput.value = "";
+  main.innerHTML = body;
+}
+
+function linkRows(items) {
+  if (!items || !items.length) return `<p class="empty">Nothing recorded.</p>`;
+  return `<ul class="list">${items.map((item) => `
+    <li>
+      <span class="meta">${esc(item.rel_label || item.rel || "")}</span>
+      ${nodeLink(item.node)}
+      ${confidenceBadge(item)}
+      ${item.where_found ? `<span class="meta">${esc(item.where_found)}</span>` : ""}
+      ${item.detail ? `<span class="mono meta">${esc(item.detail)}</span>` : ""}
+    </li>`).join("")}</ul>`;
+}
+
+async function renderOverview() {
+  const data = await api("api/overview");
+  const counts = KIND_ORDER.filter((kind) => data.counts[kind]).map((kind) => `
+    <a class="stat" href="#/search?kind=${encodeURIComponent(kind)}">
+      <b>${esc(data.counts[kind])}</b>
+      <span>${esc(pluralKind(kind, data.counts[kind]))}</span>
+    </a>`).join("");
+  const change = data.changes || {};
+  const changeLine = ["added", "removed", "updated", "unavailable"]
+    .filter((key) => change[key])
+    .map((key) => `${change[key]} ${key}`)
+    .join(", ");
+  const attention = data.attention.length
+    ? linkRows(data.attention.map((node) => ({ node, rel_label: "Needs a look" })))
+    : `<p class="empty">Every config entry is loaded.</p>`;
+  const unavailable = data.unavailable.length
+    ? linkRows(data.unavailable.map((node) => ({ node, rel_label: "Unavailable" })))
+    : `<p class="empty">Nothing is unavailable.</p>`;
+  const expectedCount = data.expected_offline_count || 0;
+  const expectedNote = expectedCount
+    ? `<p class="meta"><a href="#/health">${esc(expectedCount)} expected offline</a>, not counted as a problem.</p>`
+    : "";
+  const warrantyList = (items, label) => items.length
+    ? `<ul class="list">${items.map((item) => `
+        <li class="${esc(item.warranty_state)}">
+          <a href="${itemHref(item.node_id)}">${esc(item.name)}</a>
+          <span class="badge ${esc(item.warranty_state)}">${esc(label)} ${esc(item.warranty_end)}</span>
+        </li>`).join("")}</ul>`
+    : `<p class="empty">None.</p>`;
+  const unused = data.unused.hints.length
+    ? linkRows(data.unused.hints.map((node) => ({ node, rel_label: "Unused" })))
+    : `<p class="empty">No unused helpers, scripts or scenes in the sample.</p>`;
+  const warnings = (data.warnings || []).map((item) => `<li>${esc(item)}</li>`).join("");
+  page("Overview", `
+    <div class="page-head">
+      <div>
+        <h1>Overview</h1>
+        <p class="lede">What is installed, what it depends on, and what changed at the last refresh.</p>
+      </div>
+    </div>
+    <div class="grid">${counts}</div>
+    <section class="section">
+      <h2>Since the previous refresh</h2>
+      <p>${changeLine ? `<a href="#/changes">${esc(changeLine)}</a>` : "This refresh is the baseline. The next one will show what changed."}</p>
+    </section>
+    <div class="layout section">
+      <article class="card">
+        <h2>Integrations that are not loaded</h2>
+        ${attention}
+        ${ignoredSection(data.ignored)}
+        <h2>Unavailable</h2>
+        ${unavailable}
+        ${expectedNote}
+      </article>
+      <div class="stack">
+        <article class="card">
+          <h2>Warranties</h2>
+          <h3>Expiring within 6 months</h3>
+          ${warrantyList(data.warranties.soon, "Soon")}
+          <h3>Expired</h3>
+          ${warrantyList(data.warranties.expired, "Expired")}
+        </article>
+        <article class="card">
+          <h2>Nothing points at these</h2>
+          <p class="meta">${esc(data.unused.hint_count)} helpers, scripts or scenes, and ${esc(data.unused.entities)} other entities, have no recorded user.</p>
+          ${unused}
+        </article>
+      </div>
+    </div>
+    ${warnings ? `<section class="section card"><h2>Reading notes</h2><ul class="list">${warnings}</ul></section>` : ""}
+  `, "overview");
+}
+
+function findingRows(items, empty) {
+  if (!items.length) return `<p class="empty">${esc(empty)}</p>`;
+  return linkRows(items.map((item) => ({
+    node: item.node,
+    rel_label: item.finding,
+    detail: item.detail,
+  })));
+}
+
+function ignoredSection(items) {
+  if (!items || !items.length) return "";
+  const rows = linkRows(items.map((item) => ({
+    node: item.node || item,
+    rel_label: item.finding || "Ignored",
+  })));
+  return `<details class="fold section">
+    <summary>Ignored discoveries <span class="meta">${esc(items.length)}</span></summary>
+    <p class="meta">Discovered, then ignored. They are not counted as failures.</p>
+    ${rows}
+  </details>`;
+}
+
+function expectedOfflineSection(items) {
+  return `<details class="fold section">
+    <summary>Expected offline <span class="meta">${esc(items.length)}</span></summary>
+    <p class="meta">These carry an expected-offline label, or sit on a device that does. They are not counted as problems.</p>
+    ${findingRows(items, "None.")}
+  </details>`;
+}
+
+async function renderHealth() {
+  const data = await api("api/findings");
+  page("Health", `
+    <div class="page-head">
+      <div>
+        <h1>Health</h1>
+        <p class="lede">${esc(data.problems.length)} problem${data.problems.length === 1 ? "" : "s"} right now. Expected offline is separate.</p>
+      </div>
+    </div>
+    <section class="section card">
+      <h2>Problems</h2>
+      ${findingRows(data.problems, "Nothing is unexpectedly unavailable.")}
+      <h2>Integrations that are not loaded</h2>
+      ${findingRows(data.integrations, "Every config entry is loaded.")}
+      ${ignoredSection(data.ignored)}
+    </section>
+    ${expectedOfflineSection(data.expected_offline)}
+  `, "health");
+}
+
+async function renderFindings() {
+  const data = await api("api/findings");
+  const findings = data.problems.concat(data.integrations);
+  page("Findings", `
+    <div class="page-head">
+      <div>
+        <h1>Findings</h1>
+        <p class="lede">What the last refresh found. Expected offline stays out of the problem list.</p>
+      </div>
+    </div>
+    <section class="section card">
+      <h2>Problems <span class="meta">${esc(findings.length)}</span></h2>
+      ${findingRows(findings, "No problems in this refresh.")}
+      ${ignoredSection(data.ignored)}
+    </section>
+    ${expectedOfflineSection(data.expected_offline)}
+  `, "findings");
+}
+
+function filtersHtml(filters, params) {
+  const option = (value, label, selected) => `<option value="${esc(value)}"${selected === value ? " selected" : ""}>${esc(label)}</option>`;
+  return `
+    <div class="filters">
+      <select id="filter-kind" aria-label="Kind">
+        ${option("", "All kinds", params.get("kind") || "")}
+        ${filters.kinds.map((kind) => option(kind, kindLabel(kind), params.get("kind") || "")).join("")}
+      </select>
+      <select id="filter-area" aria-label="Area">
+        ${option("", "All areas", params.get("area") || "")}
+        ${filters.areas.map((area) => option(area.node_id, area.name, params.get("area") || "")).join("")}
+      </select>
+      <select id="filter-integration" aria-label="Integration">
+        ${option("", "All integrations", params.get("integration") || "")}
+        ${filters.integrations.map((item) => option(item.node_id, item.name, params.get("integration") || "")).join("")}
+      </select>
+    </div>`;
+}
+
+async function renderSearch(params) {
+  const q = params.get("q") || "";
+  searchInput.value = q;
+  const filters = await api("api/filters");
+  const query = new URLSearchParams();
+  if (q) query.set("q", q);
+  ["kind", "area", "domain", "integration"].forEach((key) => {
+    if (params.get(key)) query.set(key, params.get(key));
+  });
+  const data = await api(`api/search?${query.toString()}`);
+  const rows = data.results.length
+    ? `<ul class="list">${data.results.map((node) => `<li>${nodeLink(node)} ${labelChips(node.labels)} <span class="mono meta">${esc(node.node_id)}</span></li>`).join("")}</ul>`
+    : `<p class="empty">No matches.</p>`;
+  page("Search", `
+    <div class="page-head"><div><h1>Search</h1><p class="lede">${esc(data.total)} match${data.total === 1 ? "" : "es"}${q ? ` for “${esc(q)}”` : ""}.</p></div></div>
+    ${filtersHtml(filters, params)}
+    ${rows}
+  `, "search");
+  document.querySelectorAll(".filters select").forEach((select) => {
+    select.addEventListener("change", () => {
+      const next = new URLSearchParams(params);
+      const key = select.id.replace("filter-", "");
+      if (select.value) next.set(key, select.value);
+      else next.delete(key);
+      const text = next.toString();
+      go(`#/search${text ? `?${text}` : ""}`);
+    });
+  });
+}
+
+function labelChips(labels) {
+  if (!labels || !labels.length) return "";
+  return labels.map((label) => `<a class="chip" href="${itemHref(label.node_id)}">${esc(label.name)}</a>${label.inherited ? ` <span class="meta">from the device</span>` : ""}`).join(" ");
+}
+
+function fact(label, value) {
+  if (value === undefined || value === null || value === "") return "";
+  return `<dt>${esc(label)}</dt><dd>${esc(value)}</dd>`;
+}
+
+async function renderItem(nodeId) {
+  let data;
+  try {
+    data = await api(`api/node?id=${encodeURIComponent(nodeId)}`);
+  } catch (error) {
+    page("Not found", `<h1>Not found</h1><p class="empty">${esc(error.message)}</p>`);
+    return;
+  }
+  const node = data.node;
+  const attrs = node.attrs || {};
+  const facts = [
+    fact("State", node.state_summary),
+    fact("Domain", node.domain),
+    fact("Platform", node.platform),
+    fact("Manufacturer", attrs.manufacturer),
+    fact("Model", attrs.model),
+    fact("Software", attrs.sw_version),
+    fact("IP address", attrs.ip_address),
+    fact("MAC address", attrs.mac),
+    fact("Serial number", attrs.serial_number),
+    fact("Id", node.node_id),
+  ].join("");
+  const manual = data.manual;
+  const warranty = manual && manual.warranty_end
+    ? `<p><span class="badge ${esc(manual.warranty_state || "")}">Warranty ${esc(manual.warranty_state || "recorded")} ${esc(manual.warranty_end)}</span></p>`
+    : "";
+  const purchase = node.kind === "device" ? `
+    <article class="card">
+      <h2>Purchase and warranty</h2>
+      ${warranty || `<p class="meta">Optional. Discovery never fills these in.</p>`}
+      <dl class="facts">
+        ${fact("Purchased", manual && manual.purchase_date)}
+        ${fact("Store", manual && manual.store)}
+        ${fact("Order", manual && manual.order_number)}
+        ${fact("Price", manual && manual.price)}
+        ${fact("Warranty ends", manual && manual.warranty_end)}
+        ${fact("Notes", manual && manual.notes)}
+      </dl>
+      <p><button type="button" class="tool" id="edit-purchase">Edit</button></p>
+    </article>` : "";
+  const actions = `
+    <div class="row-actions">
+      <a class="tool" href="#/impact/${encodeURIComponent(node.node_id)}">What breaks</a>
+      <a class="tool" href="#/involved/${encodeURIComponent(node.node_id)}">Everything involved</a>
+      ${haLink(node.ha_path)}
+    </div>`;
+  page(node.name, `
+    <div class="page-head">
+      <div>
+        <p class="meta"><a href="#/search">Search</a></p>
+        <h1>${esc(node.name)}</h1>
+        <p>${chip(node.kind)} ${stateBadge(node.state_summary)} ${labelChips(data.labels)}</p>
+      </div>
+      ${actions}
+    </div>
+    <div class="layout">
+      <div class="stack">
+        <article class="card"><h2>Uses</h2>${linkRows(data.uses)}</article>
+        <article class="card"><h2>Used by</h2>${
+          data.used_by.length
+            ? linkRows(data.used_by)
+            : node.kind === "device"
+              ? `<p class="empty">Nothing uses this device directly. What breaks follows the devices and entities attached to it.</p>`
+              : linkRows(data.used_by)
+        }</article>
+      </div>
+      <div class="stack">
+        <article class="card"><h2>Where it sits</h2>${data.structure.length ? linkRows(data.structure) : `<dl class="facts">${facts}</dl>`}
+          ${data.structure.length ? `<dl class="facts">${facts}</dl>` : ""}
+        </article>
+        ${purchase}
+      </div>
+    </div>
+  `);
+  const edit = document.querySelector("#edit-purchase");
+  if (edit) edit.addEventListener("click", () => openEditor(node, manual || {}));
+}
+
+function openEditor(node, manual) {
+  const dialog = document.querySelector("#editor");
+  const fields = [
+    ["purchase_date", "Purchase date", "date"],
+    ["store", "Store", "text"],
+    ["order_number", "Order number", "text"],
+    ["price", "Price", "text"],
+    ["warranty_end", "Warranty end", "date"],
+  ];
+  dialog.innerHTML = `
+    <form id="edit-form">
+      <h2>Purchase details</h2>
+      <p class="meta">${esc(node.name)}</p>
+      ${fields.map(([key, label, type]) => `
+        <label class="field"><span>${esc(label)}</span>
+          <input name="${esc(key)}" type="${esc(type)}" value="${esc(manual[key] || "")}">
+        </label>`).join("")}
+      <label class="field"><span>Notes</span>
+        <textarea name="notes">${esc(manual.notes || "")}</textarea>
+      </label>
+      <div class="row-actions">
+        <button type="submit" class="tool accent">Save</button>
+        <button type="button" class="tool" id="edit-cancel">Cancel</button>
+      </div>
+    </form>`;
+  dialog.showModal();
+  dialog.querySelector("#edit-cancel").addEventListener("click", () => dialog.close());
+  dialog.querySelector("#edit-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const form = new FormData(event.target);
+    const payload = { node_id: node.node_id };
+    for (const [key, value] of form.entries()) payload[key] = value;
+    try {
+      await api("api/inventory", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+      dialog.close();
+      route();
+    } catch (error) {
+      showError(error.message);
+    }
+  });
+}
+
+function impactTable(rows) {
+  if (!rows.length) return `<p class="empty">None.</p>`;
+  return `<div class="table-wrap"><table>
+    <thead><tr><th>Item</th><th>How</th><th></th></tr></thead>
+    <tbody>${rows.map((row) => `<tr>
+      <td>${nodeLink(row.node)}</td>
+      <td>${esc(row.rel_label || "")}</td>
+      <td>${confidenceBadge(row)} ${row.detail ? `<span class="mono meta">${esc(row.detail)}</span>` : ""}</td>
+    </tr>`).join("")}</tbody>
+  </table></div>`;
+}
+
+function linkTable(rows) {
+  if (!rows.length) return `<p class="empty">None.</p>`;
+  return `<div class="table-wrap"><table>
+    <thead><tr><th>Page</th><th>Hops</th><th>Path</th></tr></thead>
+    <tbody>${rows.map((row) => `<tr>
+      <td>${nodeLink(row.node)}</td>
+      <td>${esc(String(row.depth || ""))}</td>
+      <td>${esc(row.detail || "")}</td>
+    </tr>`).join("")}</tbody>
+  </table></div>`;
+}
+
+async function renderImpact(nodeId) {
+  const data = await api(`api/impact?id=${encodeURIComponent(nodeId)}`);
+  page("What breaks", `
+    <div class="page-head">
+      <div>
+        <p class="meta"><a href="${itemHref(data.root.node_id)}">${esc(data.root.name)}</a></p>
+        <h1>What breaks if this goes away</h1>
+      </div>
+      ${haLink(data.root.ha_path)}
+    </div>
+    <p class="callout">${esc(data.summary)}</p>
+    <section class="section"><h2>Goes offline with it</h2>${impactTable(data.lost.map((node) => ({ node })))}</section>
+    <section class="section"><h2>Affected directly</h2>${impactTable(data.direct)}</section>
+    <section class="section"><h2>Further along the chain</h2>${impactTable(data.chain)}</section>
+    ${(data.links || []).length ? `<section class="section"><h2>Links to affected pages</h2><p class="meta">These pages reach an affected page by navigation, including through other links. They do not use this item, so they are not part of what breaks.</p>${linkTable(data.links)}</section>` : ""}
+  `);
+}
+
+async function renderInvolved(nodeId) {
+  const data = await api(`api/involved?id=${encodeURIComponent(nodeId)}`);
+  const order = Object.keys(GROUP_LABEL).filter((key) => data.groups[key]);
+  const sections = order.map((key) => `
+    <section class="section card">
+      <h2>${esc(GROUP_LABEL[key])}</h2>
+      ${linkRows(data.groups[key])}
+    </section>`).join("");
+  page("Everything involved", `
+    <div class="page-head">
+      <div>
+        <p class="meta"><a href="${itemHref(data.root.node_id)}">${esc(data.root.name)}</a></p>
+        <h1>Everything involved</h1>
+      </div>
+    </div>
+    <p class="callout">${esc(data.summary)}</p>
+    ${sections || `<p class="empty">Nothing else is recorded.</p>`}
+  `);
+}
+
+async function renderChanges(params) {
+  const since = params.get("since") || "";
+  const data = await api(since ? `api/changes?since=${encodeURIComponent(since)}` : "api/changes");
+  const groups = {};
+  data.changes.forEach((row) => {
+    groups[row.change_type] = groups[row.change_type] || [];
+    groups[row.change_type].push(row);
+  });
+  const blocks = Object.keys(CHANGE_LABEL).filter((key) => groups[key]).map((key) => `
+    <section class="section">
+      <h2>${esc(CHANGE_LABEL[key])} <span class="meta">${groups[key].length}</span></h2>
+      <ul class="list">${groups[key].map((row) => `<li>
+        ${row.node_id ? `<a href="${itemHref(row.node_id)}">${esc(row.node_name || row.node_id)}</a> ${chip(row.node_kind)}` : ""}
+        <span>${esc(row.summary)}</span>
+      </li>`).join("")}</ul>
+    </section>`).join("");
+  const taken = (data.snapshots || []).map((item) => when(item.taken_at)).join(", ");
+  page("Changes", `
+    <div class="page-head">
+      <div>
+        <h1>What changed</h1>
+        <p class="lede">${taken ? `Compared using the refresh${data.snapshots.length === 1 ? "" : "es"} at ${esc(taken)}.` : "No refresh has been stored yet."}</p>
+      </div>
+      <form id="since-form" class="row-actions">
+        <label class="field"><span>Since</span><input id="since" type="date" value="${esc(since.slice(0, 10))}"></label>
+        <button type="submit" class="tool">Show</button>
+      </form>
+    </div>
+    ${blocks || `<p class="empty">No differences in this window. The first refresh is a baseline and does not list everything as new.</p>`}
+  `, "changes");
+  document.querySelector("#since-form").addEventListener("submit", (event) => {
+    event.preventDefault();
+    const value = document.querySelector("#since").value;
+    go(value ? `#/changes?since=${encodeURIComponent(value)}` : "#/changes");
+  });
+}
+
+function warrantyClass(state) {
+  if (state === "soon" || state === "expired") return `row-${state}`;
+  return "";
+}
+
+async function renderInventory() {
+  const data = await api("api/inventory");
+  const rows = data.devices.map((device) => `
+    <tr class="${warrantyClass(device.warranty_state)}">
+      <td><a href="${itemHref(device.node_id)}">${esc(device.name)}</a>${device.present ? "" : " <span class=\"meta\">removed</span>"}</td>
+      <td>${esc(device.area)}</td>
+      <td>${esc(device.labels)}</td>
+      <td>${esc(device.manufacturer)} ${esc(device.model)}</td>
+      <td>${device.warranty_end ? `<span class="badge ${esc(device.warranty_state)}">${esc(device.warranty_end)}</span>` : ""}</td>
+      <td>${esc(device.store)}</td>
+      <td class="mono">${esc(device.ip_address)}</td>
+      <td class="mono">${esc(device.serial_number)}</td>
+    </tr>`).join("");
+  page("Inventory", `
+    <div class="page-head">
+      <div>
+        <h1>Purchase and warranty</h1>
+        <p class="lede">Filled in by you. A refresh never overwrites it. Warranties that end within six months are highlighted.</p>
+      </div>
+      <div class="row-actions">
+        <a class="tool" href="api/inventory.csv">Export CSV</a>
+        <button type="button" class="tool" id="import-open">Import CSV</button>
+      </div>
+    </div>
+    <div class="table-wrap card">
+      <table>
+        <thead><tr><th>Device</th><th>Area</th><th>Labels</th><th>Model</th><th>Warranty</th><th>Store</th><th>IP</th><th>Serial</th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table>
+    </div>
+    <section class="section card hidden" id="import-panel">
+      <h2>Import</h2>
+      <p class="meta">Match a row by node id or by a unique device name. Columns you leave out are kept. A blank cell clears that field.</p>
+      <label class="field"><span>CSV</span><textarea id="csv"></textarea></label>
+      <button type="button" class="tool accent" id="import-go">Import</button>
+      <p id="import-result" class="meta"></p>
+    </section>
+  `, "inventory");
+  document.querySelector("#import-open").addEventListener("click", () => {
+    document.querySelector("#import-panel").classList.remove("hidden");
+  });
+  document.querySelector("#import-go").addEventListener("click", async () => {
+    const result = document.querySelector("#import-result");
+    try {
+      const body = await api("api/inventory/import", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ csv: document.querySelector("#csv").value }),
+      });
+      const extra = body.unmatched && body.unmatched.length ? ` Unmatched: ${body.unmatched.join(", ")}.` : "";
+      result.textContent = `Updated ${body.updated}.${extra}`;
+      if (body.updated) route();
+    } catch (error) {
+      result.textContent = error.message;
+    }
+  });
+}
+
+async function renderSettings() {
+  page("Settings", `
+    <div class="page-head"><div><h1>Settings</h1></div></div>
+    <div class="columns">
+      <article class="card">
+        <h2>Share mode</h2>
+        <p>IP addresses, MAC addresses and serial numbers are stored, because they are useful on your own network. Share mode masks them wherever they are shown or exported, including names, entity ids, paths and states. The same address always gets the same stand-in, so links still match. A product code such as M2-b7060e or 03A52B is left as written, and so is a dynamic: reference id. The database is unchanged, so turning it off shows the addresses again.</p>
+        <button type="button" class="tool" id="privacy-setting" aria-pressed="${status.privacy_mode ? "true" : "false"}">${status.privacy_mode ? "Sharing" : "Share mode"}</button>
+      </article>
+      <article class="card">
+        <h2>Expected offline</h2>
+        <p>Label ids, separated by commas. An unavailable entity or device with one of these labels is expected to be offline, not a problem. An entity inherits the labels on its device. The default is occasional.</p>
+        <form id="offline-form" class="row-actions">
+          <label class="field"><span>Label ids</span><input id="offline-labels" type="text" value="${esc((status.expected_offline_labels || ["occasional"]).join(", "))}" placeholder="occasional"></label>
+          <button type="submit" class="tool accent">Save</button>
+        </form>
+      </article>
+      <article class="card">
+        <h2>Nightly refresh</h2>
+        <p>Local time, 24-hour. On demand refresh is the button in the header. The first refresh is a baseline; later ones record what appeared, disappeared or became unavailable.</p>
+        <form id="time-form" class="row-actions">
+          <label class="field"><span>Time</span><input id="refresh-time" type="time" value="${esc(status.refresh_time || "03:00")}" required></label>
+          <button type="submit" class="tool accent">Save</button>
+        </form>
+      </article>
+    </div>
+    <article class="card section">
+      <h2>What this app will not do</h2>
+      <ul class="list">
+        <li>It does not call services, save configuration, or restart Home Assistant.</li>
+        <li>It does not log or store the Home Assistant token.</li>
+        <li>It does not keep location, camera tokens, or configuration URLs.</li>
+      </ul>
+    </article>
+  `, "settings");
+  document.querySelector("#privacy-setting").addEventListener("click", () => togglePrivacy());
+  document.querySelector("#offline-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const value = document.querySelector("#offline-labels").value;
+    const labels = value.split(/[\s,]+/).map((item) => item.trim()).filter(Boolean);
+    try {
+      status = await api("api/settings", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ expected_offline_labels: labels }),
+      });
+      await loadStatus();
+      route();
+    } catch (error) {
+      showError(error.message);
+    }
+  });
+  document.querySelector("#time-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const value = document.querySelector("#refresh-time").value;
+    status = await api("api/settings", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ refresh_time: value }),
+    });
+    await loadStatus();
+    route();
+  });
+}
+
+async function togglePrivacy() {
+  status = await api("api/settings", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ privacy_mode: !status.privacy_mode }),
+  });
+  await loadStatus();
+  route();
+}
+
+async function refreshNow() {
+  const button = document.querySelector("#refresh");
+  button.disabled = true;
+  button.textContent = "Refreshing…";
+  try {
+    await api("api/refresh", { method: "POST" });
+    await loadStatus();
+    route();
+  } catch (error) {
+    showError(error.message);
+  } finally {
+    button.disabled = false;
+    button.textContent = "Refresh";
+  }
+}
+
+function applyTheme(theme) {
+  if (theme) document.documentElement.dataset.theme = theme;
+  else delete document.documentElement.dataset.theme;
+  try { localStorage.setItem("hsm-theme", theme || ""); } catch (error) { /* private mode */ }
+}
+
+async function route() {
+  const { parts, params } = parseHash();
+  const head = parts[0] || "overview";
+  try {
+    if (head === "overview") await renderOverview();
+    else if (head === "health") await renderHealth();
+    else if (head === "findings") await renderFindings();
+    else if (head === "search") await renderSearch(params);
+    else if (head === "item" && parts[1]) await renderItem(decodeURIComponent(parts[1]));
+    else if (head === "impact" && parts[1]) await renderImpact(decodeURIComponent(parts[1]));
+    else if (head === "involved" && parts[1]) await renderInvolved(decodeURIComponent(parts[1]));
+    else if (head === "changes") await renderChanges(params);
+    else if (head === "inventory") await renderInventory();
+    else if (head === "settings") await renderSettings();
+    else page("Not found", `<h1>Not found</h1><p class="empty">That page is not part of the map.</p>`);
+  } catch (error) {
+    page("Problem", `<h1>The map could not be read</h1><p class="empty">${esc(error.message)}</p>`);
+  }
+}
+
+function bind() {
+  document.querySelector("#search-form").addEventListener("submit", (event) => {
+    event.preventDefault();
+    const q = searchInput.value.trim();
+    go(q ? `#/search?q=${encodeURIComponent(q)}` : "#/search");
+  });
+  document.querySelector("#privacy").addEventListener("click", () => togglePrivacy());
+  document.querySelector("#refresh").addEventListener("click", () => refreshNow());
+  document.querySelector("#theme").addEventListener("click", () => {
+    const current = document.documentElement.dataset.theme;
+    const prefersDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
+    const effective = current || (prefersDark ? "dark" : "light");
+    applyTheme(effective === "dark" ? "light" : "dark");
+  });
+  window.addEventListener("hashchange", () => route());
+}
+
+async function boot() {
+  let saved = "";
+  try { saved = localStorage.getItem("hsm-theme") || ""; } catch (error) { saved = ""; }
+  if (saved === "light" || saved === "dark") applyTheme(saved);
+  bind();
+  try {
+    await loadStatus();
+  } catch (error) {
+    showError(error.message);
+  }
+  route();
+}
+
+boot();
