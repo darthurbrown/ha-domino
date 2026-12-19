@@ -257,6 +257,11 @@ async function renderOverview() {
   const unused = data.unused.hints.length
     ? linkRows(data.unused.hints.map((node) => ({ node, rel_label: "Unused" })))
     : `<p class="empty">No unused helpers, scripts or scenes in the sample.</p>`;
+  const loopCounts = data.loops || {};
+  const loopTotal = loopCounts.total || 0;
+  const loopNote = loopTotal
+    ? `<p><a href="#/loops">${esc(loopTotal)} circular trigger loop${loopTotal === 1 ? "" : "s"}</a>${loopCounts.high ? `, ${esc(loopCounts.high)} likely unguarded` : ""}.</p>`
+    : `<p class="empty">No circular trigger loops in this refresh.</p>`;
   const warnings = (data.warnings || []).map((item) => `<li>${esc(item)}</li>`).join("");
   page("Overview", `
     <div class="page-head">
@@ -286,6 +291,10 @@ async function renderOverview() {
           ${warrantyList(data.warranties.soon, "Soon")}
           <h3>Expired</h3>
           ${warrantyList(data.warranties.expired, "Expired")}
+        </article>
+        <article class="card">
+          <h2>Circular trigger loops</h2>
+          ${loopNote}
         </article>
         <article class="card">
           <h2>Nothing points at these</h2>
@@ -328,8 +337,45 @@ function expectedOfflineSection(items) {
   </details>`;
 }
 
+function severityBadge(loop) {
+  const severity = loop.severity || "";
+  return `<span class="badge sev-${esc(severity)}">${esc(loop.severity_label || severity)}</span>`;
+}
+
+function loopList(loops, empty) {
+  if (!loops || !loops.length) return `<p class="empty">${esc(empty)}</p>`;
+  return `<ul class="list">${loops.map((loop) => `
+    <li>
+      ${severityBadge(loop)}
+      <a href="#/loops/${encodeURIComponent(loop.id)}">${esc(loop.summary)}</a>
+      <span class="meta">${esc(loop.length)} step${loop.length === 1 ? "" : "s"}</span>
+    </li>`).join("")}</ul>`;
+}
+
+function loopChain(loop) {
+  const steps = loop.chain || [];
+  if (!steps.length) return `<p class="empty">No chain recorded.</p>`;
+  return `<ol class="loop-chain">${steps.map((step) => `
+    <li>
+      ${nodeLink(step.from)}
+      <span class="meta">${esc(step.verb_label || step.verb || "")}</span>
+      ${nodeLink(step.to)}
+    </li>`).join("")}</ol>`;
+}
+
+function loopGuards(loop) {
+  const guards = loop.guards || [];
+  if (!guards.length) return "";
+  return `<ul class="list loop-guards">${guards.map((guard) => `
+    <li>
+      ${guard.node ? nodeLink(guard.node) : ""}
+      ${(guard.notes || []).map((note) => `<span class="chip">${esc(note)}</span>`).join(" ")}
+    </li>`).join("")}</ul>`;
+}
+
 async function renderHealth() {
   const data = await api("api/findings");
+  const loops = (data.loops && data.loops.loops) || [];
   page("Health", `
     <div class="page-head">
       <div>
@@ -344,13 +390,67 @@ async function renderHealth() {
       ${findingRows(data.integrations, "Every config entry is loaded.")}
       ${ignoredSection(data.ignored)}
     </section>
+    <section class="section card">
+      <h2>Circular trigger loops <span class="meta">${esc(loops.length)}</span></h2>
+      <p class="meta">A loop is a chain that can fire itself again: a write, a script call, or a custom event that leads back to an automation already in the chain. Mode, conditions, delays and disabled automations are listed on each loop.</p>
+      ${loopList(loops, "No circular trigger loops in this refresh.")}
+    </section>
     ${expectedOfflineSection(data.expected_offline)}
   `, "health");
+}
+
+async function renderLoops() {
+  const data = await api("api/loops");
+  const loops = data.loops || [];
+  const counts = data.counts || {};
+  page("Loops", `
+    <div class="page-head">
+      <div>
+        <h1>Circular trigger loops</h1>
+        <p class="lede">${loops.length ? `${esc(loops.length)} loop${loops.length === 1 ? "" : "s"} in this refresh. ${esc(counts.high || 0)} likely unguarded.` : "No circular trigger loops in this refresh."}</p>
+      </div>
+    </div>
+    <section class="section card">
+      ${loopList(loops, "No circular trigger loops. A write that cannot satisfy the next trigger, such as turning a light off when the other automation waits for on, is not counted.")}
+    </section>
+  `, "loops");
+}
+
+async function renderLoop(loopId) {
+  let loop;
+  try {
+    loop = await api(`api/loop?id=${encodeURIComponent(loopId)}`);
+  } catch (error) {
+    page("Not found", `<h1>Not found</h1><p class="empty">${esc(error.message)}</p>`, "loops");
+    return;
+  }
+  page("Loop", `
+    <div class="page-head">
+      <div>
+        <p class="meta"><a href="#/loops">Loops</a></p>
+        <h1>Circular trigger loop</h1>
+        <p>${severityBadge(loop)}</p>
+      </div>
+    </div>
+    <p class="callout">${esc(loop.summary)}</p>
+    <div class="stack section">
+      <article class="card">
+        <h2>Chain</h2>
+        ${loopChain(loop)}
+      </article>
+      <article class="card">
+        <h2>Guards</h2>
+        <p class="meta">Mode, conditions, delays and disabled status for each automation or script in the cycle.</p>
+        ${loopGuards(loop)}
+      </article>
+    </div>
+  `, "loops");
 }
 
 async function renderFindings() {
   const data = await api("api/findings");
   const findings = data.problems.concat(data.integrations);
+  const loops = (data.loops && data.loops.loops) || [];
   page("Findings", `
     <div class="page-head">
       <div>
@@ -362,6 +462,10 @@ async function renderFindings() {
       <h2>Problems <span class="meta">${esc(findings.length)}</span></h2>
       ${findingRows(findings, "No problems in this refresh.")}
       ${ignoredSection(data.ignored)}
+    </section>
+    <section class="section card">
+      <h2>Circular trigger loops <span class="meta">${esc(loops.length)}</span></h2>
+      ${loopList(loops, "No circular trigger loops in this refresh.")}
     </section>
     ${expectedOfflineSection(data.expected_offline)}
   `, "findings");
@@ -486,6 +590,7 @@ async function renderItem(nodeId) {
     </div>
     <div class="layout">
       <div class="stack">
+        ${(data.loops || []).length ? `<article class="card"><h2>Circular trigger loops</h2>${loopList(data.loops, "")}</article>` : ""}
         <article class="card"><h2>Uses</h2>${linkRows(data.uses)}</article>
         <article class="card"><h2>Used by</h2>${
           data.used_by.length
@@ -1017,6 +1122,8 @@ async function route() {
   try {
     if (head === "overview") await renderOverview();
     else if (head === "health") await renderHealth();
+    else if (head === "loops" && parts[1]) await renderLoop(decodeURIComponent(parts[1]));
+    else if (head === "loops") await renderLoops();
     else if (head === "findings") await renderFindings();
     else if (head === "search") await renderSearch(params);
     else if (head === "physical") await renderPhysical();

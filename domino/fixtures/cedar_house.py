@@ -428,6 +428,11 @@ def _home(*, include_matter: bool, include_solar: bool, include_porch: bool, mot
         _entity("sensor.jordan_phone_battery", "Phone battery", "mobile_app", device_id="dev_phone", config_entry_id="ce_mobile", device_class="battery"),
         _entity("notify.cedar_phone", "Cedar phone", "mobile_app", device_id="dev_phone", config_entry_id="ce_mobile"),
         _entity("input_boolean.guest_mode", "Guest mode", "input_boolean"),
+        _entity("input_boolean.loop_source", "Loop source", "input_boolean"),
+        _entity("input_boolean.loop_relay", "Loop relay flag", "input_boolean"),
+        _entity("input_boolean.loop_hold", "Loop hold", "input_boolean"),
+        _entity("input_boolean.loop_parked_a", "Parked loop A", "input_boolean"),
+        _entity("input_boolean.loop_parked_b", "Parked loop B", "input_boolean"),
         _entity("input_number.night_brightness", "Night brightness", "input_number"),
         _entity("input_datetime.quiet_hours_start", "Quiet hours start", "input_datetime"),
         _entity("counter.garage_door_opens", "Garage door opens", "counter"),
@@ -447,6 +452,14 @@ def _home(*, include_matter: bool, include_solar: bool, include_porch: bool, mot
         ("automation.ups_alert", "UPS alert", "auto_ups", _ups_alert()),
         ("automation.room_temperature_check", "Room temperature check", "auto_dynamic", _dynamic()),
         ("automation.pantry_motion_light", "Pantry motion light", "auto_pantry", _pantry()),
+        ("automation.loop_source_watch", "Loop source watch", "auto_loop_source", _loop_source()),
+        ("automation.loop_relay_watch", "Loop relay watch", "auto_loop_relay", _loop_relay()),
+        ("automation.loop_hold", "Loop hold", "auto_loop_hold", _loop_hold()),
+        ("automation.night_mode_echo", "Night mode echo", "auto_night_echo", _night_echo()),
+        ("automation.guest_office_off", "Guest office lamp off", "auto_guest_office", _guest_office_off()),
+        ("automation.office_lamp_notice", "Office lamp notice", "auto_office_notice", _office_lamp_notice()),
+        ("automation.parked_loop_a", "Parked loop A", "auto_parked_a", _parked_loop_a()),
+        ("automation.parked_loop_b", "Parked loop B", "auto_parked_b", _parked_loop_b()),
     ]
     if include_solar:
         automations.append(("automation.solar_export_alert", "Solar export alert", "auto_solar", _solar()))
@@ -461,6 +474,7 @@ def _home(*, include_matter: bool, include_solar: bool, include_porch: bool, mot
         ("script.announce", "Announce", "announce", _script_announce()),
         ("script.goodnight", "Goodnight", "goodnight", _script_goodnight()),
         ("script.ring_doorbell", "Ring doorbell", "ring_doorbell", _script_ring()),
+        ("script.loop_relay", "Loop relay", "loop_relay", _script_loop_relay()),
     ]
     for entity_id, name, _config_id, _config in scripts:
         entities.append(_entity(entity_id, name, "script"))
@@ -515,6 +529,11 @@ def _home(*, include_matter: bool, include_solar: bool, include_porch: bool, mot
         _state("sensor.jordan_phone_battery", "80", friendly_name="Phone battery", unit_of_measurement="%"),
         _state("notify.cedar_phone", "unknown", friendly_name="Cedar phone"),
         _state("input_boolean.guest_mode", "off", friendly_name="Guest mode"),
+        _state("input_boolean.loop_source", "off", friendly_name="Loop source"),
+        _state("input_boolean.loop_relay", "off", friendly_name="Loop relay flag"),
+        _state("input_boolean.loop_hold", "off", friendly_name="Loop hold"),
+        _state("input_boolean.loop_parked_a", "off", friendly_name="Parked loop A"),
+        _state("input_boolean.loop_parked_b", "off", friendly_name="Parked loop B"),
         _state("input_number.night_brightness", "30", friendly_name="Night brightness"),
         _state("input_datetime.quiet_hours_start", "22:00:00", friendly_name="Quiet hours start"),
         _state("counter.garage_door_opens", "4", friendly_name="Garage door opens"),
@@ -534,9 +553,16 @@ def _home(*, include_matter: bool, include_solar: bool, include_porch: bool, mot
     ]
     if include_matter:
         states.append(_state("light.bedroom", "off", friendly_name="Bedroom light"))
+    parked = {"automation.parked_loop_a", "automation.parked_loop_b"}
     for entity_id, name, config_id, _config in automations:
         states.append(
-            _state(entity_id, "on", friendly_name=name, id=config_id, last_triggered="2026-12-15T23:00:00+00:00")
+            _state(
+                entity_id,
+                "off" if entity_id in parked else "on",
+                friendly_name=name,
+                id=config_id,
+                last_triggered="2026-12-15T23:00:00+00:00",
+            )
         )
     for entity_id, name, config_id, _config in scripts:
         states.append(_state(entity_id, "off", friendly_name=name, last_triggered="2026-12-15T21:00:00+00:00"))
@@ -636,7 +662,14 @@ def _home(*, include_matter: bool, include_solar: bool, include_porch: bool, mot
             for entity_id, _name, config_id, config in scenes
         ],
         "helpers": {
-            "input_boolean": [{"id": "guest_mode", "name": "Guest mode", "initial": False}],
+            "input_boolean": [
+                {"id": "guest_mode", "name": "Guest mode", "initial": False},
+                {"id": "loop_source", "name": "Loop source", "initial": False},
+                {"id": "loop_relay", "name": "Loop relay flag", "initial": False},
+                {"id": "loop_hold", "name": "Loop hold", "initial": False},
+                {"id": "loop_parked_a", "name": "Parked loop A", "initial": False},
+                {"id": "loop_parked_b", "name": "Parked loop B", "initial": False},
+            ],
             "input_number": [{"id": "night_brightness", "name": "Night brightness", "min": 1, "max": 100, "initial": 30}],
             "input_datetime": [{"id": "quiet_hours_start", "name": "Quiet hours start", "has_time": True}],
             "counter": [{"id": "garage_door_opens", "name": "Garage door opens", "initial": 0, "step": 1}],
@@ -858,6 +891,100 @@ def _pantry() -> dict:
                 "light_target": {"entity_id": "light.kitchen_main"},
             },
         },
+    }
+
+
+def _loop_source() -> dict:
+    return {
+        "id": "auto_loop_source",
+        "alias": "Loop source watch",
+        "triggers": [{"trigger": "state", "entity_id": "input_boolean.loop_source", "to": "on"}],
+        "actions": [{"action": "script.loop_relay"}],
+        "mode": "parallel",
+    }
+
+
+def _loop_relay() -> dict:
+    return {
+        "id": "auto_loop_relay",
+        "alias": "Loop relay watch",
+        "triggers": [{"trigger": "state", "entity_id": "input_boolean.loop_relay", "to": "on"}],
+        "actions": [{"action": "input_boolean.turn_on", "target": {"entity_id": "input_boolean.loop_source"}}],
+        "mode": "parallel",
+    }
+
+
+def _loop_hold() -> dict:
+    return {
+        "id": "auto_loop_hold",
+        "alias": "Loop hold",
+        "triggers": [{"trigger": "state", "entity_id": "input_boolean.loop_hold", "to": "on"}],
+        "conditions": [{"condition": "state", "entity_id": "input_boolean.guest_mode", "state": "off"}],
+        "actions": [
+            {"delay": {"seconds": 1}},
+            {"action": "input_boolean.turn_on", "target": {"entity_id": "input_boolean.loop_hold"}},
+        ],
+        "mode": "single",
+    }
+
+
+def _night_echo() -> dict:
+    return {
+        "id": "auto_night_echo",
+        "alias": "Night mode echo",
+        "triggers": [{"trigger": "event", "event_type": "house_mode_changed"}],
+        "actions": [{"action": "script.goodnight"}],
+        "mode": "restart",
+    }
+
+
+def _guest_office_off() -> dict:
+    return {
+        "id": "auto_guest_office",
+        "alias": "Guest office lamp off",
+        "triggers": [{"trigger": "state", "entity_id": "input_boolean.guest_mode", "to": "on"}],
+        "actions": [{"action": "switch.turn_off", "target": {"entity_id": "switch.office_lamp"}}],
+        "mode": "single",
+    }
+
+
+def _office_lamp_notice() -> dict:
+    return {
+        "id": "auto_office_notice",
+        "alias": "Office lamp notice",
+        "triggers": [{"trigger": "state", "entity_id": "switch.office_lamp", "to": "on"}],
+        "actions": [{"action": "script.announce", "data": {"message": "Office lamp is on."}}],
+        "mode": "single",
+    }
+
+
+def _parked_loop_a() -> dict:
+    return {
+        "id": "auto_parked_a",
+        "alias": "Parked loop A",
+        "triggers": [{"trigger": "state", "entity_id": "input_boolean.loop_parked_a", "to": "on"}],
+        "actions": [{"action": "input_boolean.turn_on", "target": {"entity_id": "input_boolean.loop_parked_b"}}],
+        "mode": "queued",
+    }
+
+
+def _parked_loop_b() -> dict:
+    return {
+        "id": "auto_parked_b",
+        "alias": "Parked loop B",
+        "triggers": [{"trigger": "state", "entity_id": "input_boolean.loop_parked_b", "to": "on"}],
+        "actions": [{"action": "input_boolean.turn_on", "target": {"entity_id": "input_boolean.loop_parked_a"}}],
+        "mode": "queued",
+    }
+
+
+def _script_loop_relay() -> dict:
+    return {
+        "alias": "Loop relay",
+        "sequence": [
+            {"action": "input_boolean.turn_on", "target": {"entity_id": "input_boolean.loop_relay"}},
+        ],
+        "mode": "queued",
     }
 
 

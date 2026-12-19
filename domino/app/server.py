@@ -40,6 +40,8 @@ from .queries import (
     impact,
     inventory,
     involved,
+    loop_detail,
+    loops,
     node_detail,
     overview,
     parse_expected_offline_labels,
@@ -129,6 +131,17 @@ def create_app(
     @app.get("/api/findings")
     def findings_route():
         return _present(_read(db, findings), _privacy(db))
+
+    @app.get("/api/loops")
+    def loops_route():
+        return _present(_read(db, loops), _privacy(db))
+
+    @app.get("/api/loop")
+    def loop_route(id: str):
+        result = _read(db, lambda conn: loop_detail(conn, id))
+        if result is None:
+            return JSONResponse({"error": "Not found"}, status_code=404)
+        return _present(result, _privacy(db))
 
     @app.get("/api/filters")
     def filters_route():

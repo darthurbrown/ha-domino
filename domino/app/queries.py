@@ -13,6 +13,7 @@ import sqlite3
 from collections import defaultdict, deque
 from datetime import date
 
+from .loops import detect_loops, loops_for
 from .physical import (
     PHYSICAL_KIND,
     group_detail,
@@ -127,6 +128,7 @@ def overview(conn: sqlite3.Connection) -> dict:
             warranties[state].append(item)
     unused = _unused(conn)
     warnings = json.loads(snapshot["warnings_json"]) if snapshot else []
+    loop_report = loops(conn)
     return {
         "counts": counts,
         "physical": physical,
@@ -141,6 +143,7 @@ def overview(conn: sqlite3.Connection) -> dict:
         "warnings": warnings,
         "snapshot": _snapshot_brief(snapshot),
         "today": today,
+        "loops": loop_report["counts"],
     }
 
 
@@ -313,6 +316,7 @@ def node_detail(conn: sqlite3.Connection, node_id: str) -> dict | None:
         "used_by": _sorted_links(used_by),
         "structure": _sorted_links(structure),
         "manual": manual_fields,
+        "loops": loops_for(node_id, loops(conn)),
         "physical": physical,
         "parent_device": parent,
         "suggestions": [],
@@ -586,7 +590,23 @@ def expected_offline_label_ids(conn: sqlite3.Connection) -> list[str]:
 
 def findings(conn: sqlite3.Connection) -> dict:
     """Problems, expected offline, and ignored discoveries."""
-    return _classify_offline(conn)
+    report = _classify_offline(conn)
+    report["loops"] = loops(conn)
+    return report
+
+
+def loops(conn: sqlite3.Connection) -> dict:
+    """Circular trigger chains among automations and scripts."""
+    nodes, by_src, by_dst = _index(conn)
+    return detect_loops(nodes, by_src, by_dst)
+
+
+def loop_detail(conn: sqlite3.Connection, loop_id: str) -> dict | None:
+    report = loops(conn)
+    for item in report["loops"]:
+        if item["id"] == loop_id:
+            return item
+    return None
 
 
 def _classify_offline(conn: sqlite3.Connection) -> dict:

@@ -10,6 +10,7 @@ Domino 1.1 work in progress. The release version stays 1.0.0 until the remaining
 - Purchase and warranty notes live on the physical device, so two HA records for one piece of hardware share one record. Existing per-device notes are copied across when the records are grouped.
 - Overview has a Physical devices tile. Search, Inventory and the Physical page list the groups and the HA records inside them.
 - What breaks and What changed show the parent device name beside an entity. The Since field and Show button on What changed no longer overlap at tablet widths.
+- Circular-trigger detection. Domino walks writes, script calls, scenes, groups and custom events, skips hops that cannot fire the next trigger (for example `turn_off` against `to: on`), and reports each cycle once with its chain, mode, conditions, delays and disabled status.
 
 ## 1.0.0
 

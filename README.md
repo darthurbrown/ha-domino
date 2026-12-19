@@ -44,6 +44,7 @@ The version stays 1.0.0 until the rest of 1.1 lands.
 
 - Physical devices. When Home Assistant has two device records for the same hardware, Domino can group them. It suggests a group when the records share a MAC address or another hardware identifier from the device registry. What breaks then walks the combined blast radius, with the physical device at the top.
 - Purchase and warranty notes sit on the physical device when records are grouped, so one piece of hardware has one record.
+- **Loops** finds circular trigger chains across automations, scripts, scenes, groups and custom events. A write that cannot fire the next trigger is not counted. Each loop shows the chain, severity, and guards such as mode, conditions, delays and disabled automations.
 
 ## What 1.0.0 does
 
