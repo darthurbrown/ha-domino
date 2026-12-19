@@ -39,6 +39,7 @@ CREATE TABLE IF NOT EXISTS snapshots (
     id INTEGER PRIMARY KEY,
     taken_at TEXT NOT NULL,
     ha_version TEXT,
+    ha_time_zone TEXT,
     duration_ms INTEGER,
     counts_json TEXT NOT NULL DEFAULT '{}',
     warnings_json TEXT NOT NULL DEFAULT '[]'
@@ -113,6 +114,7 @@ class Database:
             from .physical import sync_physical
 
             migrate_physical(self._conn)
+            _ensure_snapshot_time_zone(self._conn)
             self._conn.execute("DROP VIEW IF EXISTS depends")
             self._conn.executescript(DEPENDS_VIEW)
             sync_physical(self._conn)
@@ -187,6 +189,7 @@ class Database:
         warnings: list[str],
         taken_at: datetime | None = None,
         record_changes: bool = True,
+        ha_time_zone: str | None = None,
     ) -> dict:
         moment = taken_at or utcnow()
         stamp = iso(moment)
@@ -318,10 +321,10 @@ class Database:
                 counts[node.kind] = counts.get(node.kind, 0) + 1
             cursor = self._conn.execute(
                 """
-                INSERT INTO snapshots (taken_at, ha_version, duration_ms, counts_json, warnings_json)
-                VALUES (?, ?, ?, ?, ?)
+                INSERT INTO snapshots (taken_at, ha_version, ha_time_zone, duration_ms, counts_json, warnings_json)
+                VALUES (?, ?, ?, ?, ?, ?)
                 """,
-                (stamp, ha_version, duration_ms, json.dumps(counts), json.dumps(warnings)),
+                (stamp, ha_version, ha_time_zone or "", duration_ms, json.dumps(counts), json.dumps(warnings)),
             )
             snapshot_id = int(cursor.lastrowid)
             self._conn.executemany(
@@ -342,6 +345,12 @@ class Database:
                 "changes": len(changes),
                 "warnings": warnings,
             }
+
+
+def _ensure_snapshot_time_zone(conn: sqlite3.Connection) -> None:
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(snapshots)")}
+    if "ha_time_zone" not in columns:
+        conn.execute("ALTER TABLE snapshots ADD COLUMN ha_time_zone TEXT")
 
 
 def _attrs_json(attrs: dict) -> str:

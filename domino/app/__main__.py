@@ -138,6 +138,7 @@ async def _refresh_once(db: Database) -> str:
         nodes,
         edges,
         ha_version=raw.get("ha_version"),
+        ha_time_zone=raw.get("ha_time_zone"),
         duration_ms=0,
         warnings=warnings,
         record_changes=db.snapshot_count() > 0,

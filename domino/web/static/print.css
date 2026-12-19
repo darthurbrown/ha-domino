@@ -113,10 +113,25 @@ h3 { font-size: 1rem; margin: 0.8rem 0 0.35rem; }
 .facts dt { color: var(--muted); }
 .facts dd { margin: 0; }
 
+.inventory-summary {
+  border-bottom: 2px solid #111;
+  padding-bottom: 0.75rem;
+  margin-bottom: 1rem;
+}
+
+.inventory-summary .facts {
+  grid-template-columns: 13.5rem 1fr;
+}
+
 .checklist {
   list-style: none;
   margin: 0.35rem 0 0;
   padding: 0;
+}
+
+.check-row, .chain-row, .member-row, .inventory-row {
+  break-inside: avoid;
+  page-break-inside: avoid;
 }
 
 .check-row {
@@ -126,8 +141,6 @@ h3 { font-size: 1rem; margin: 0.8rem 0 0.35rem; }
   align-items: baseline;
   padding: 0.28rem 0;
   border-top: 1px solid var(--line);
-  break-inside: avoid;
-  page-break-inside: avoid;
 }
 
 .check-row:first-child { border-top: 0; }
@@ -158,6 +171,62 @@ h3 { font-size: 1rem; margin: 0.8rem 0 0.35rem; }
 
 .empty { margin: 0.3rem 0; }
 
+.device-card {
+  border: 1px solid var(--line);
+  padding: 0.65rem 0.75rem 0.7rem;
+  margin: 0.55rem 0 0;
+}
+
+.member-list {
+  list-style: none;
+  margin: 0.45rem 0 0;
+  padding: 0;
+}
+
+.member-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.15rem 0.45rem;
+  padding: 0.2rem 0;
+  border-top: 1px solid var(--line);
+}
+
+.purchase-block { margin-top: 0.35rem; }
+
+.inventory-table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0.35rem 0 0;
+  font-size: 0.92rem;
+}
+
+.inventory-table th,
+.inventory-table td {
+  text-align: left;
+  vertical-align: top;
+  padding: 0.32rem 0.4rem 0.32rem 0;
+  border-top: 1px solid var(--line);
+}
+
+.inventory-table th {
+  font-size: 0.8rem;
+  color: var(--muted);
+  font-weight: 650;
+  border-top: 0;
+  border-bottom: 1px solid #111;
+}
+
+.area-continued-head { display: none; }
+
+.area-continued-head th {
+  font-family: var(--serif);
+  font-size: 1rem;
+  font-weight: 650;
+  color: var(--ink);
+  border: 0;
+  padding: 0 0 0.35rem;
+}
+
 .print-footer-source {
   position: absolute;
   width: 1px;
@@ -184,16 +253,64 @@ h3 { font-size: 1rem; margin: 0.8rem 0 0.35rem; }
 
   a { color: #000; text-decoration: none; }
 
-  .check-row, .report-header, .notes, .physical-block, .facts {
+  .check-row, .chain-row, .report-header, .notes, .notes-box, .physical-block,
+  .facts, .meta-block, .device-card, .inventory-row, .member-row, .summary,
+  .inventory-summary, .purchase-block {
     break-inside: avoid;
     page-break-inside: avoid;
   }
 
-  h2, h3 { break-after: avoid; page-break-after: avoid; }
+  h1, h2, h3, .area-name {
+    break-after: avoid;
+    page-break-after: avoid;
+  }
+
+  h2 + *, h3 + *, .area-name + * {
+    break-before: avoid;
+    page-break-before: avoid;
+  }
+
+  thead { display: table-header-group; }
+  tr, .inventory-row {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  /* Repeat the area name when a table continues, but pull the first
+     fragment up so the start page keeps a single area heading. */
+  .standalone-heading {
+    background: #fff;
+    position: relative;
+    z-index: 2;
+  }
+
+  .area-continued-head { display: table-row; }
+
+  .inventory-table {
+    margin-top: -1.55rem;
+  }
 }
 
 @page {
-  margin: 14mm 12mm 22mm 12mm;
+  margin: 20mm 12mm 22mm 12mm;
+
+  @top-left {
+    content: "";
+    font-family: "Segoe UI", "Helvetica Neue", system-ui, sans-serif;
+    font-size: 8.5pt;
+    color: #444;
+    vertical-align: bottom;
+    padding-bottom: 2mm;
+  }
+
+  @top-right {
+    content: "";
+    font-family: "Segoe UI", "Helvetica Neue", system-ui, sans-serif;
+    font-size: 8.5pt;
+    color: #444;
+    vertical-align: bottom;
+    padding-bottom: 2mm;
+  }
 
   @bottom-left {
     content: "";
@@ -221,4 +338,11 @@ h3 { font-size: 1rem; margin: 0.8rem 0 0.35rem; }
     vertical-align: top;
     padding-top: 3mm;
   }
+}
+
+@page :first {
+  margin-top: 14mm;
+
+  @top-left { content: none; }
+  @top-right { content: none; }
 }

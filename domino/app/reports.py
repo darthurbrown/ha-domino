@@ -1,4 +1,4 @@
-"""Point-in-time print reports for impact, automations, and loops.
+"""Point-in-time print reports for impact, automations, loops, and inventory.
 
 The JSON is the same payload the printable HTML pages render. Parent device
 names sit beside generic entity names so a paper copy stays unambiguous.
@@ -9,11 +9,12 @@ from __future__ import annotations
 import json
 import sqlite3
 from datetime import datetime, timezone
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .db import iso, utcnow
-from .physical import PHYSICAL_KIND, group_detail, inventory_target, parent_device, physical_id_for
+from .physical import PHYSICAL_KIND, group_detail, inventory_target, members_of, parent_device, physical_id_for
 from .privacy import warranty_state
-from .queries import impact, involved, loop_detail, loops, node_detail
+from .queries import impact, inventory, involved, loop_detail, loops, node_detail
 
 KIND_LABEL = {
     "device": "Device",
@@ -116,6 +117,7 @@ def impact_report(conn: sqlite3.Connection, node_id: str, *, generated_at: str |
         "generated_at": stamp["generated_at"],
         "snapshot_at": stamp["snapshot_at"],
         "ha_version": stamp["ha_version"],
+        "ha_time_zone": stamp["ha_time_zone"],
         "physical": physical,
         "target": target or _target_block(conn, root),
         "purchase": (physical or {}).get("purchase") or _purchase(conn, root["node_id"]),
@@ -123,6 +125,8 @@ def impact_report(conn: sqlite3.Connection, node_id: str, *, generated_at: str |
         "sections": sections,
         "back_hash": f"#/impact/{root['node_id']}",
         "checkbox": _CHECKLIST,
+        "continuation_left": _continuation_subject(physical, target or _target_block(conn, root)),
+        "continuation_right": "What breaks (continued)",
     }
 
 
@@ -176,6 +180,7 @@ def loop_report(conn: sqlite3.Connection, loop_id: str, *, generated_at: str | N
         "generated_at": stamp["generated_at"],
         "snapshot_at": stamp["snapshot_at"],
         "ha_version": stamp["ha_version"],
+        "ha_time_zone": stamp["ha_time_zone"],
         "physical": physical,
         "target": {
             "node_id": loop.get("id"),
@@ -194,6 +199,8 @@ def loop_report(conn: sqlite3.Connection, loop_id: str, *, generated_at: str | N
         "sections": sections,
         "back_hash": f"#/loops/{loop.get('id')}",
         "checkbox": _CHECKLIST,
+        "continuation_left": loop.get("summary") or loop_id,
+        "continuation_right": "Circular trigger loop (continued)",
         "loop": {
             "id": loop.get("id"),
             "summary": loop.get("summary"),
@@ -238,6 +245,7 @@ def loops_report(conn: sqlite3.Connection, *, generated_at: str | None = None) -
         "generated_at": stamp["generated_at"],
         "snapshot_at": stamp["snapshot_at"],
         "ha_version": stamp["ha_version"],
+        "ha_time_zone": stamp["ha_time_zone"],
         "physical": None,
         "target": {
             "node_id": "",
@@ -252,7 +260,196 @@ def loops_report(conn: sqlite3.Connection, *, generated_at: str | None = None) -
         "back_hash": "#/loops",
         "checkbox": _CHECKLIST,
         "counts": counts,
+        "continuation_left": "Circular trigger loops",
+        "continuation_right": "Loops (continued)",
     }
+
+
+_WARRANTY_LABEL = {
+    "ok": "In warranty",
+    "soon": "Ends within six months",
+    "expired": "Expired",
+    "invalid": "Invalid date",
+}
+
+
+def inventory_report(conn: sqlite3.Connection, *, generated_at: str | None = None) -> dict:
+    rows = inventory(conn)
+    stamp = _stamp(conn, generated_at)
+    physical_count = 0
+    standalone_count = 0
+    warranty = {"ok": 0, "soon": 0, "expired": 0, "invalid": 0, "none": 0}
+    grouped: dict[str, dict] = {}
+    unassigned = {
+        "name": "Unassigned",
+        "unassigned": True,
+        "physical": [],
+        "standalone": [],
+    }
+    for row in rows:
+        item = _inventory_item(conn, row)
+        state = item.get("warranty_state") or ""
+        if state in warranty:
+            warranty[state] += 1
+        else:
+            warranty["none"] += 1
+        if item["kind"] == PHYSICAL_KIND:
+            physical_count += 1
+        else:
+            standalone_count += 1
+        area_name = (item.get("area") or "").strip()
+        if not area_name:
+            bucket = unassigned
+        else:
+            bucket = grouped.setdefault(
+                area_name,
+                {"name": area_name, "unassigned": False, "physical": [], "standalone": []},
+            )
+        if item["kind"] == PHYSICAL_KIND:
+            bucket["physical"].append(item)
+        else:
+            bucket["standalone"].append(item)
+    areas = [grouped[name] for name in sorted(grouped, key=str.lower)]
+    if unassigned["physical"] or unassigned["standalone"]:
+        areas.append(unassigned)
+    named_areas = len(grouped)
+    summary = _inventory_summary(physical_count, standalone_count, named_areas, unassigned, warranty)
+    return {
+        "kind": "inventory",
+        "title": "Device inventory",
+        "heading": "Device inventory",
+        "kicker": "Point-in-time inventory report",
+        "hint": "Physical hardware and standalone HA devices are grouped by area. Purchase and warranty notes appear where they have been recorded.",
+        "summary": summary,
+        "generated_at": stamp["generated_at"],
+        "snapshot_at": stamp["snapshot_at"],
+        "ha_version": stamp["ha_version"],
+        "ha_time_zone": stamp["ha_time_zone"],
+        "physical": None,
+        "target": {
+            "node_id": "",
+            "name": "Device inventory",
+            "display_name": "Device inventory",
+            "kind": "inventory",
+            "kind_label": "Inventory",
+            "state": "",
+        },
+        "purchase": None,
+        "subject": None,
+        "sections": [],
+        "areas": areas,
+        "counts": {
+            "physical_devices": physical_count,
+            "standalone_ha_devices": standalone_count,
+            "areas": named_areas,
+            "unassigned": len(unassigned["physical"]) + len(unassigned["standalone"]),
+            "warranty": warranty,
+        },
+        "back_hash": "#/inventory",
+        "checkbox": "",
+        "continuation_left": "Device Inventory",
+        "continuation_right": "Device inventory (continued)",
+    }
+
+
+def _inventory_item(conn: sqlite3.Connection, row: dict) -> dict:
+    item = dict(row)
+    item["kind_label"] = KIND_LABEL.get(row.get("kind"), row.get("kind") or "")
+    item["warranty_label"] = _WARRANTY_LABEL.get(row.get("warranty_state") or "", "")
+    if row.get("kind") == PHYSICAL_KIND:
+        members = []
+        integrations = []
+        for member_id in members_of(conn, row["node_id"]):
+            member = conn.execute("SELECT * FROM nodes WHERE node_id = ?", (member_id,)).fetchone()
+            if member is None:
+                continue
+            attrs = json.loads(member["attrs_json"] or "{}")
+            integration = _device_integrations(conn, member_id)
+            if integration:
+                for name in integration.split(", "):
+                    if name and name not in integrations:
+                        integrations.append(name)
+            members.append(
+                {
+                    "node_id": member_id,
+                    "name": member["name"] or member_id,
+                    "manufacturer": attrs.get("manufacturer") or "",
+                    "model": attrs.get("model") or "",
+                    "integration": integration,
+                    "present": bool(member["present"]),
+                    "state": member["state_summary"] or "",
+                }
+            )
+        item["members"] = members
+        item["member_count"] = len(members)
+        item["integration"] = ", ".join(integrations)
+    else:
+        item["members"] = []
+        item["member_count"] = 1
+        item["integration"] = _device_integrations(conn, row["node_id"])
+    return item
+
+
+def _device_integrations(conn: sqlite3.Connection, device_id: str) -> str:
+    names = []
+    for edge in conn.execute(
+        "SELECT dst FROM edges WHERE src = ? AND rel = 'provided_by' ORDER BY dst",
+        (device_id,),
+    ):
+        entry_id = edge["dst"]
+        integ = conn.execute(
+            "SELECT dst FROM edges WHERE src = ? AND rel = 'provided_by' LIMIT 1",
+            (entry_id,),
+        ).fetchone()
+        if integ:
+            row = conn.execute("SELECT name, domain FROM nodes WHERE node_id = ?", (integ["dst"],)).fetchone()
+            name = (row["name"] or row["domain"] or integ["dst"]) if row else integ["dst"]
+        else:
+            row = conn.execute("SELECT name, domain FROM nodes WHERE node_id = ?", (entry_id,)).fetchone()
+            name = (row["name"] or row["domain"] or entry_id) if row else entry_id
+        if name and name not in names:
+            names.append(name)
+    return ", ".join(names)
+
+
+def _inventory_summary(
+    physical_count: int,
+    standalone_count: int,
+    named_areas: int,
+    unassigned: dict,
+    warranty: dict,
+) -> str:
+    physical_label = f"{physical_count} physical device{'s' if physical_count != 1 else ''}"
+    standalone_label = f"{standalone_count} standalone HA device{'s' if standalone_count != 1 else ''}"
+    area_label = f"{named_areas} area{'s' if named_areas != 1 else ''}"
+    unassigned_count = len(unassigned["physical"]) + len(unassigned["standalone"])
+    place = area_label
+    if unassigned_count:
+        place += f", plus {unassigned_count} with no area"
+    bits = [f"{physical_label} and {standalone_label} across {place}."]
+    warranty_bits = []
+    if warranty.get("ok"):
+        warranty_bits.append(f"{warranty['ok']} in warranty")
+    if warranty.get("soon"):
+        warranty_bits.append(f"{warranty['soon']} ending within six months")
+    if warranty.get("expired"):
+        warranty_bits.append(f"{warranty['expired']} expired")
+    if warranty.get("invalid"):
+        warranty_bits.append(f"{warranty['invalid']} with an invalid warranty date")
+    if warranty.get("none"):
+        warranty_bits.append(f"{warranty['none']} with no warranty recorded")
+    if warranty_bits:
+        bits.append("Warranties: " + ", ".join(warranty_bits) + ".")
+    return " ".join(bits)
+
+
+def _continuation_subject(physical: dict | None, target: dict | None) -> str:
+    source = physical or target or {}
+    name = source.get("name") or source.get("display_name") or ""
+    kind = source.get("kind_label") or ""
+    if name and kind:
+        return f"{name} · {kind}"
+    return name or kind
 
 
 def display_name(node: dict | None) -> str:
@@ -279,10 +476,14 @@ def _parent_label(node: dict) -> str:
 def _stamp(conn: sqlite3.Connection, generated_at: str | None) -> dict:
     snapshot = conn.execute("SELECT * FROM snapshots ORDER BY id DESC LIMIT 1").fetchone()
     generated = generated_at or iso(utcnow())
+    time_zone = ""
+    if snapshot is not None and "ha_time_zone" in snapshot.keys():
+        time_zone = snapshot["ha_time_zone"] or ""
     return {
         "generated_at": generated,
         "snapshot_at": snapshot["taken_at"] if snapshot else "",
         "ha_version": snapshot["ha_version"] if snapshot else "",
+        "ha_time_zone": time_zone,
     }
 
 
@@ -651,7 +852,7 @@ def _area_name(conn: sqlite3.Connection, area_id: str | None) -> str:
     return row["name"] if row else ""
 
 
-def format_stamp(iso_value: str) -> str:
+def format_stamp(iso_value: str, tz_name: str | None = None) -> str:
     if not iso_value:
         return ""
     try:
@@ -660,4 +861,19 @@ def format_stamp(iso_value: str) -> str:
         return iso_value
     if moment.tzinfo is None:
         moment = moment.replace(tzinfo=timezone.utc)
-    return moment.astimezone(timezone.utc).strftime("%d %b %Y, %H:%M UTC")
+    local = moment.astimezone(_stamp_zone(tz_name))
+    stamp = local.strftime("%d %b %Y, %H:%M %Z").strip()
+    if stamp.endswith(","):
+        stamp = stamp[:-1]
+    return stamp
+
+
+def _stamp_zone(tz_name: str | None):
+    name = (tz_name or "").strip()
+    if name:
+        try:
+            return ZoneInfo(name)
+        except (ZoneInfoNotFoundError, ValueError, KeyError):
+            pass
+    local = datetime.now().astimezone().tzinfo
+    return local or timezone.utc

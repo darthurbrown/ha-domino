@@ -36,6 +36,13 @@ class FakeSource:
 
     async def rest_get(self, path):
         self.calls.append(("rest", path, {}))
+        if path == "/api/config":
+            return {
+                "time_zone": "America/New_York",
+                "latitude": 12.34,
+                "longitude": 56.78,
+                "location_name": "Hidden",
+            }
         if path.endswith("/auto_evening"):
             raise HaError("GET /api/config/automation/config/auto_evening failed (404)")
         if path.endswith("/evening_hall_lights"):
@@ -49,18 +56,23 @@ class FakeSource:
         raise HaError("GET /addons failed (403)")
 
 
-def test_discovery_reads_configs_and_never_asks_for_location():
+def test_discovery_reads_configs_and_keeps_only_the_timezone():
     source = FakeSource()
     raw = asyncio.run(discover_all(source))
     rest = [call[1] for call in source.calls if call[0] == "rest"]
-    assert rest[0].endswith("/auto_evening")
-    assert rest[1].endswith("/evening_hall_lights")
+    assert rest[0] == "/api/config"
+    assert rest[1].endswith("/auto_evening")
+    assert rest[2].endswith("/evening_hall_lights")
     assert rest == [
+        "/api/config",
         "/api/config/automation/config/auto_evening",
         "/api/config/automation/config/evening_hall_lights",
         "/api/config/script/config/announce",
     ]
-    assert "/api/config" not in rest
+    assert raw["ha_time_zone"] == "America/New_York"
+    assert "latitude" not in raw
+    assert "longitude" not in raw
+    assert "location_name" not in raw
     automation = raw["automation_index"][0]
     assert automation["entity_id"] == "automation.evening_hall_lights"
     assert automation["config"]["alias"] == "Evening hall lights"

@@ -50,7 +50,7 @@ from .queries import (
     resolve_node_id,
     search,
 )
-from .reports import impact_report, loop_report, loops_report
+from .reports import impact_report, inventory_report, loop_report, loops_report
 
 log = logging.getLogger("domino")
 
@@ -220,6 +220,10 @@ def create_app(
     def report_loops_route():
         return _present(_read(db, loops_report), _privacy(db))
 
+    @app.get("/api/report/inventory")
+    def report_inventory_route():
+        return _present(_read(db, inventory_report), _privacy(db))
+
     @app.get("/print/impact", response_class=HTMLResponse)
     def print_impact_route(request: Request, id: str):
         return _print_page(request, db, dev, mode, lambda conn: impact_report(conn, _resolve_print_id(conn, db, id)))
@@ -232,12 +236,24 @@ def create_app(
     def print_loops_route(request: Request):
         return _print_page(request, db, dev, mode, loops_report)
 
+    @app.get("/print/inventory", response_class=HTMLResponse)
+    def print_inventory_route(request: Request):
+        return _print_page(request, db, dev, mode, inventory_report)
+
     @app.get("/print/footer.css")
-    def print_footer_css_route(generated: str = ""):
+    def print_footer_css_route(generated: str = "", left: str = "", right: str = ""):
         stamp = generated.strip()[:80]
         if stamp and not re.fullmatch(r"[0-9A-Za-z ,:+-]+", stamp):
             stamp = ""
-        return Response(footer_css(stamp, __version__), media_type="text/css; charset=utf-8")
+        return Response(
+            footer_css(
+                stamp,
+                __version__,
+                continuation_left=_margin_text(left),
+                continuation_right=_margin_text(right),
+            ),
+            media_type="text/css; charset=utf-8",
+        )
 
     @app.get("/api/changes")
     def changes_route(since: str | None = None):
@@ -543,11 +559,19 @@ def _print_page(request: Request, db: Database, dev: bool, mode: str, builder) -
     if result is None:
         from .db import iso, utcnow
 
+        snapshot = _read(
+            db,
+            lambda conn: conn.execute("SELECT * FROM snapshots ORDER BY id DESC LIMIT 1").fetchone(),
+        )
+        tz_name = ""
+        if snapshot is not None and "ha_time_zone" in snapshot.keys():
+            tz_name = snapshot["ha_time_zone"] or ""
         html = render_missing(
             "That report is not on the map.",
             base=base,
             version=__version__,
             generated_at=iso(utcnow()),
+            tz_name=tz_name,
         )
         return HTMLResponse(html, status_code=404)
     presented = _present(result, privacy)
@@ -573,6 +597,11 @@ def _print_base(request: Request) -> str:
     return "/" if base == "./" else base
 
 
+def _margin_text(value: str) -> str:
+    cleaned = (value or "").replace("\n", " ").replace("\r", " ").strip()
+    return cleaned[:120]
+
+
 async def _refresh(db: Database, refresher) -> dict:
     async with _refresh_lock:
         started = datetime.now()
@@ -586,6 +615,7 @@ async def _refresh(db: Database, refresher) -> dict:
             nodes,
             edges,
             ha_version=raw.get("ha_version"),
+            ha_time_zone=raw.get("ha_time_zone"),
             duration_ms=elapsed,
             warnings=warnings,
             record_changes=db.snapshot_count() > 0,

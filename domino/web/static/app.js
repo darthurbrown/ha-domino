@@ -139,6 +139,7 @@ function haLink(path) {
 
 function printHref(kind, id) {
   if (kind === "loops") return "print/loops";
+  if (kind === "inventory") return "print/inventory";
   if (kind === "loop") return `print/loop?id=${encodeURIComponent(id)}`;
   return `print/impact?id=${encodeURIComponent(id)}`;
 }
@@ -941,6 +942,7 @@ async function renderInventory() {
         <p class="lede">Filled in by you. A refresh never overwrites it. Warranties that end within six months are highlighted.</p>
       </div>
       <div class="row-actions">
+        ${printButton("inventory")}
         <a class="tool" href="api/inventory.csv">Export CSV</a>
         <button type="button" class="tool" id="import-open">Import CSV</button>
       </div>
@@ -999,6 +1001,9 @@ async function renderPhysical() {
       <div>
         <h1>Physical devices</h1>
         <p class="lede">${esc(counts.hardware || 0)} pieces of hardware from ${esc(counts.ha_devices || 0)} HA device records. ${esc(counts.grouped || 0)} grouped, ${esc(counts.ungrouped || 0)} still on their own.</p>
+      </div>
+      <div class="row-actions">
+        ${printButton("inventory")}
       </div>
     </div>
     <section class="section card">

@@ -54,4 +54,42 @@ def test_v010_database_file_opens_unchanged(tmp_path):
         for item in check.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
     }
     assert {"physical_devices", "physical_members", "physical_suggestions"} <= tables
+    snapshot_columns = {row["name"] for row in check.execute("PRAGMA table_info(snapshots)")}
+    assert "ha_time_zone" in snapshot_columns
+    check.close()
+
+
+def test_existing_snapshots_gain_a_time_zone_column(tmp_path):
+    path = tmp_path / "system-map.db"
+    connection = sqlite3.connect(path)
+    connection.executescript(
+        """
+        CREATE TABLE snapshots (
+            id INTEGER PRIMARY KEY,
+            taken_at TEXT NOT NULL,
+            ha_version TEXT,
+            duration_ms INTEGER,
+            counts_json TEXT NOT NULL DEFAULT '{}',
+            warnings_json TEXT NOT NULL DEFAULT '[]'
+        );
+        """
+    )
+    connection.execute(
+        "INSERT INTO snapshots (taken_at, ha_version, duration_ms) VALUES (?, ?, ?)",
+        ("2026-01-01T00:00:00+00:00", "2026.1.0", 1),
+    )
+    connection.commit()
+    connection.close()
+
+    database = Database(path)
+    database.migrate()
+    database.close()
+
+    check = sqlite3.connect(path)
+    check.row_factory = sqlite3.Row
+    columns = {row["name"] for row in check.execute("PRAGMA table_info(snapshots)")}
+    assert "ha_time_zone" in columns
+    row = check.execute("SELECT ha_version, ha_time_zone FROM snapshots").fetchone()
+    assert row["ha_version"] == "2026.1.0"
+    assert row["ha_time_zone"] in {None, ""}
     check.close()

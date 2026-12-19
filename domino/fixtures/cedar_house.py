@@ -571,6 +571,7 @@ def _home(*, include_matter: bool, include_solar: bool, include_porch: bool, mot
 
     return {
         "ha_version": "2026.12.2",
+        "ha_time_zone": "America/New_York",
         "warnings": [],
         "floors": [
             {"floor_id": "ground", "name": "Ground", "level": 1, "icon": "mdi:home-floor-1"},
