@@ -137,6 +137,16 @@ function haLink(path) {
   return `<a href="${esc(path)}" target="_top" rel="noopener">Open in Home Assistant</a>`;
 }
 
+function printHref(kind, id) {
+  if (kind === "loops") return "print/loops";
+  if (kind === "loop") return `print/loop?id=${encodeURIComponent(id)}`;
+  return `print/impact?id=${encodeURIComponent(id)}`;
+}
+
+function printButton(kind, id) {
+  return `<a class="tool" href="${esc(printHref(kind, id))}">Print / Save as PDF</a>`;
+}
+
 async function api(path, options) {
   const response = await fetch(path, options);
   const type = response.headers.get("content-type") || "";
@@ -392,6 +402,7 @@ async function renderHealth() {
     </section>
     <section class="section card">
       <h2>Circular trigger loops <span class="meta">${esc(loops.length)}</span></h2>
+      <p class="row-actions">${printButton("loops")}</p>
       <p class="meta">A loop is a chain that can fire itself again: a write, a script call, or a custom event that leads back to an automation already in the chain. Mode, conditions, delays and disabled automations are listed on each loop.</p>
       ${loopList(loops, "No circular trigger loops in this refresh.")}
     </section>
@@ -409,6 +420,7 @@ async function renderLoops() {
         <h1>Circular trigger loops</h1>
         <p class="lede">${loops.length ? `${esc(loops.length)} loop${loops.length === 1 ? "" : "s"} in this refresh. ${esc(counts.high || 0)} likely unguarded.` : "No circular trigger loops in this refresh."}</p>
       </div>
+      ${printButton("loops")}
     </div>
     <section class="section card">
       ${loopList(loops, "No circular trigger loops. A write that cannot satisfy the next trigger, such as turning a light off when the other automation waits for on, is not counted.")}
@@ -431,6 +443,7 @@ async function renderLoop(loopId) {
         <h1>Circular trigger loop</h1>
         <p>${severityBadge(loop)}</p>
       </div>
+      ${printButton("loop", loop.id)}
     </div>
     <p class="callout">${esc(loop.summary)}</p>
     <div class="stack section">
@@ -465,6 +478,7 @@ async function renderFindings() {
     </section>
     <section class="section card">
       <h2>Circular trigger loops <span class="meta">${esc(loops.length)}</span></h2>
+      <p class="row-actions">${printButton("loops")}</p>
       ${loopList(loops, "No circular trigger loops in this refresh.")}
     </section>
     ${expectedOfflineSection(data.expected_offline)}
@@ -577,6 +591,7 @@ async function renderItem(nodeId) {
     <div class="row-actions">
       <a class="tool" href="#/impact/${encodeURIComponent(impactId)}">What breaks</a>
       <a class="tool" href="#/involved/${encodeURIComponent(node.node_id)}">Everything involved</a>
+      ${printButton("impact", impactId)}
       ${haLink(node.ha_path)}
     </div>`;
   page(node.name, `
@@ -829,7 +844,10 @@ async function renderImpact(nodeId) {
         ${requested}
         ${members}
       </div>
-      ${haLink(data.root.ha_path)}
+      <div class="row-actions">
+        ${printButton("impact", data.root.node_id)}
+        ${haLink(data.root.ha_path)}
+      </div>
     </div>
     <p class="callout">${esc(data.summary)}</p>
     <section class="section"><h2>Goes offline with it</h2>${impactTable(data.lost.map((node) => ({ node })))}</section>
@@ -853,6 +871,7 @@ async function renderInvolved(nodeId) {
         <p class="meta"><a href="${itemHref(data.root.node_id)}">${esc(data.root.name)}</a></p>
         <h1>Everything involved</h1>
       </div>
+      ${printButton("impact", data.root.node_id)}
     </div>
     <p class="callout">${esc(data.summary)}</p>
     ${sections || `<p class="empty">Nothing else is recorded.</p>`}

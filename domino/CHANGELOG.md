@@ -5,6 +5,7 @@
 - Physical devices group HA device records that are the same hardware, with suggestions from MAC addresses and other registry identifiers, and with What breaks walking the combined blast radius.
 - Purchase and warranty notes sit on the physical device. The overview tile counts physical hardware.
 - Circular-trigger detection. Domino walks writes, script calls, scenes, groups and custom events, skips hops that cannot fire the next trigger (for example `turn_off` against `to: on`), and reports each cycle once with its chain, mode, conditions, delays and disabled status. The release version stays 1.0.0.
+- Print / Save as PDF impact reports. A dedicated printable page lists the physical device first when there is one, the blast radius with tick boxes, parent names beside generic entities, and a notes box. The page is black on white and works inside Ingress.
 
 ## 1.0.0
 
