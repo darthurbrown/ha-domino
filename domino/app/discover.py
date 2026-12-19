@@ -41,6 +41,7 @@ async def discover_all(source: Source) -> dict:
     warnings: list[str] = []
     raw: dict[str, Any] = {
         "ha_version": source.ha_version,
+        "ha_time_zone": await _ha_time_zone(source, warnings),
         "warnings": warnings,
         "devices": await _list(source, "config/device_registry/list"),
         "entities": await _list(source, "config/entity_registry/list"),
@@ -123,6 +124,19 @@ async def discover_all(source: Source) -> dict:
         len(warnings),
     )
     return raw
+
+
+async def _ha_time_zone(source: Source, warnings: list[str]) -> str:
+    """Read only the install timezone from /api/config. Location fields stay unread."""
+    try:
+        config = await source.rest_get("/api/config")
+    except HaError as exc:
+        warnings.append(f"Home Assistant timezone was skipped ({exc}).")
+        return ""
+    if not isinstance(config, dict):
+        return ""
+    zone = config.get("time_zone")
+    return str(zone).strip() if zone else ""
 
 
 async def _list(source: Source, command: str) -> list:

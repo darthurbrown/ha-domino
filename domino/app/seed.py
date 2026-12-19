@@ -46,6 +46,7 @@ def _apply(db: Database, raw: dict, **kwargs) -> dict:
         nodes,
         edges,
         ha_version=raw.get("ha_version"),
+        ha_time_zone=raw.get("ha_time_zone"),
         duration_ms=0,
         warnings=warnings,
         **kwargs,

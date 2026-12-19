@@ -46,6 +46,7 @@ The version stays 1.0.0 until the rest of 1.1 lands.
 - Purchase and warranty notes sit on the physical device when records are grouped, so one piece of hardware has one record.
 - **Loops** finds circular trigger chains across automations, scripts, scenes, groups and custom events. A write that cannot fire the next trigger is not counted. Each loop shows the chain, severity, and guards such as mode, conditions, delays and disabled automations.
 - **Print / Save as PDF** opens a point-in-time impact report with the physical device at the top when there is one, parent names beside generic entities, tick boxes, and a notes box. The printable page is a document of its own, so it works inside Home Assistant Ingress.
+- Inventory and Physical devices open a printable device inventory, grouped by area, with physical hardware, standalone HA devices, and purchase notes. Print reports keep each item on one page and reprint a continuation header on later pages. Timestamps use the Home Assistant timezone.
 
 ## What 1.0.0 does
 

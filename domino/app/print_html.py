@@ -23,26 +23,55 @@ def render_report(
 ) -> str:
     title = report.get("heading") or report.get("title") or "Domino report"
     back = report.get("back_hash") or "#/"
-    generated = format_stamp(report.get("generated_at") or "")
-    body = [
-        _footer_source(generated, version),
-        _toolbar(back),
-        '<article class="report">',
-        _header(report, demo_name=demo_name, privacy=privacy),
-        _physical(report.get("physical")),
-        _target(report),
-        _purchase(report.get("purchase"), physical=bool(report.get("physical"))),
-        _subject(report.get("subject")),
-        _summary(report.get("summary") or ""),
-        *[_section(section) for section in report.get("sections") or []],
-        _notes(),
-        "</article>",
-    ]
-    return _document(title, base, "\n".join(part for part in body if part), generated=generated)
+    tz_name = report.get("ha_time_zone") or ""
+    generated = format_stamp(report.get("generated_at") or "", tz_name=tz_name)
+    left, right = continuation_headers(report, demo_name=demo_name)
+    if report.get("kind") == "inventory":
+        body_parts = [
+            _footer_source(generated, version),
+            _toolbar(back),
+            '<article class="report">',
+            _header(report, demo_name=demo_name, privacy=privacy),
+            _inventory_counts(report),
+            _summary(report.get("summary") or ""),
+            *[_inventory_area(area) for area in report.get("areas") or []],
+            _notes(),
+            "</article>",
+        ]
+    else:
+        body_parts = [
+            _footer_source(generated, version),
+            _toolbar(back),
+            '<article class="report">',
+            _header(report, demo_name=demo_name, privacy=privacy),
+            _physical(report.get("physical")),
+            _target(report),
+            _purchase(report.get("purchase"), physical=bool(report.get("physical"))),
+            _subject(report.get("subject")),
+            _summary(report.get("summary") or ""),
+            *[_section(section) for section in report.get("sections") or []],
+            _notes(),
+            "</article>",
+        ]
+    return _document(
+        title,
+        base,
+        "\n".join(part for part in body_parts if part),
+        generated=generated,
+        continuation_left=left,
+        continuation_right=right,
+    )
 
 
-def render_missing(message: str, *, base: str, version: str = "", generated_at: str = "") -> str:
-    generated = format_stamp(generated_at)
+def render_missing(
+    message: str,
+    *,
+    base: str,
+    version: str = "",
+    generated_at: str = "",
+    tz_name: str = "",
+) -> str:
+    generated = format_stamp(generated_at, tz_name=tz_name)
     body = (
         _footer_source(generated, version)
         + _toolbar("#/")
@@ -51,6 +80,41 @@ def render_missing(message: str, *, base: str, version: str = "", generated_at: 
         + f"<p>{escape(message)}</p></header></article>"
     )
     return _document("Report not found · Domino", base, body, generated=generated)
+
+
+def continuation_headers(report: dict, *, demo_name: str = "") -> tuple[str, str]:
+    kind = report.get("kind") or ""
+    left = (report.get("continuation_left") or "").strip()
+    right = (report.get("continuation_right") or "").strip()
+    if kind == "inventory":
+        left = left or "Device Inventory"
+        if demo_name:
+            right = f"{demo_name} demo (continued)"
+        else:
+            right = right or "Device inventory (continued)"
+        return left, right
+    if kind == "loops":
+        left = left or "Circular trigger loops"
+        if demo_name:
+            right = f"{demo_name} demo (continued)"
+        else:
+            right = right or "Loops (continued)"
+        return left, right
+    if not left:
+        physical = report.get("physical") or {}
+        target = report.get("target") or {}
+        name = physical.get("name") or target.get("display_name") or target.get("name") or ""
+        kind_label = physical.get("kind_label") or target.get("kind_label") or ""
+        left = f"{name} · {kind_label}" if name and kind_label else (name or kind_label)
+    if not right:
+        title = report.get("title") or "Report"
+        if str(title).startswith("What breaks"):
+            right = "What breaks (continued)"
+        elif kind == "loop":
+            right = "Circular trigger loop (continued)"
+        else:
+            right = f"{title} (continued)"
+    return left, right
 
 
 def _footer_source(generated: str, version: str) -> str:
@@ -63,19 +127,36 @@ def _footer_source(generated: str, version: str) -> str:
     )
 
 
-def footer_css(generated: str, version: str) -> str:
-    """Fill the left and centre @page margin boxes for this report."""
+def footer_css(
+    generated: str,
+    version: str,
+    *,
+    continuation_left: str = "",
+    continuation_right: str = "",
+) -> str:
+    """Fill the @page margin boxes for this report."""
     version_label = f"Domino v{version}" if version else "Domino"
     return (
         "@page {\n"
         f"  @bottom-left {{ content: {_css_string(generated)}; }}\n"
         f"  @bottom-center {{ content: {_css_string(version_label)}; }}\n"
+        f"  @top-left {{ content: {_css_string(continuation_left)}; }}\n"
+        f"  @top-right {{ content: {_css_string(continuation_right)}; }}\n"
+        "}\n"
+        "@page :first {\n"
+        "  @top-left { content: none; }\n"
+        "  @top-right { content: none; }\n"
         "}\n"
     )
 
 
-def footer_css_href(generated: str) -> str:
-    return "print/footer.css?generated=" + quote(generated, safe="")
+def footer_css_href(generated: str, *, continuation_left: str = "", continuation_right: str = "") -> str:
+    query = "generated=" + quote(generated, safe="")
+    if continuation_left:
+        query += "&left=" + quote(continuation_left, safe="")
+    if continuation_right:
+        query += "&right=" + quote(continuation_right, safe="")
+    return "print/footer.css?" + query
 
 
 def _css_string(value: str) -> str:
@@ -83,8 +164,19 @@ def _css_string(value: str) -> str:
     return f'"{cleaned}"'
 
 
-def _document(title: str, base: str, body: str, *, generated: str = "") -> str:
-    footer_href = escape(footer_css_href(generated), quote=True)
+def _document(
+    title: str,
+    base: str,
+    body: str,
+    *,
+    generated: str = "",
+    continuation_left: str = "",
+    continuation_right: str = "",
+) -> str:
+    footer_href = escape(
+        footer_css_href(generated, continuation_left=continuation_left, continuation_right=continuation_right),
+        quote=True,
+    )
     return f"""<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -118,11 +210,12 @@ def _header(report: dict, *, demo_name: str, privacy: bool) -> str:
     physical = report.get("physical") or {}
     name = physical.get("name") or target.get("display_name") or target.get("name") or ""
     kind = physical.get("kind_label") or target.get("kind_label") or ""
+    tz_name = report.get("ha_time_zone") or ""
     bits = [
-        f"Generated {escape(format_stamp(report.get('generated_at') or ''))}",
+        f"Generated {escape(format_stamp(report.get('generated_at') or '', tz_name=tz_name))}",
     ]
     if report.get("snapshot_at"):
-        bits.append(f"Map snapshot {escape(format_stamp(report['snapshot_at']))}")
+        bits.append(f"Map snapshot {escape(format_stamp(report['snapshot_at'], tz_name=tz_name))}")
     if report.get("ha_version"):
         bits.append(f"Home Assistant {escape(str(report['ha_version']))}")
     if demo_name:
@@ -132,14 +225,22 @@ def _header(report: dict, *, demo_name: str, privacy: bool) -> str:
     severity = ""
     if report.get("severity_label"):
         severity = f'<p class="severity">{escape(report["severity_label"])}</p>'
+    kicker = report.get("kicker") or "Point-in-time impact report"
+    hint = report.get("hint")
+    if hint is None:
+        hint = "Tick each box with a pen as you work. Names include the parent device so a line such as Battery stays unambiguous on paper."
+    hint_html = f'<p class="hint">{escape(hint)}</p>' if hint else ""
+    target_line = ""
+    if report.get("kind") != "inventory":
+        target_line = f'<p class="target-line">{escape(name)}{(" · " + escape(kind)) if kind else ""}</p>'
     return f"""    <header class="report-header">
       <p class="brand">Domino</p>
-      <p class="kicker">Point-in-time impact report</p>
+      <p class="kicker">{escape(kicker)}</p>
       <h1>{escape(report.get("title") or "Report")}</h1>
-      <p class="target-line">{escape(name)}{(" · " + escape(kind)) if kind else ""}</p>
+      {target_line}
       {severity}
       <p class="stamp">{" · ".join(bit for bit in bits if bit)}</p>
-      <p class="hint">Tick each box with a pen as you work. Names include the parent device so a line such as Battery stays unambiguous on paper.</p>
+      {hint_html}
     </header>
 """
 
@@ -185,7 +286,7 @@ def _target(report: dict) -> str:
         ("Domain", target.get("domain")),
     ]
     heading = "Report target" if physical else "Device" if target.get("kind") in {"device", "physical_device"} else "Report target"
-    return f"""    <section class="block">
+    return f"""    <section class="block meta-block">
       <h2>{escape(heading)}</h2>
       <p class="physical-name">{escape(target.get("display_name") or target.get("name") or "")}</p>
       {_facts(facts)}
@@ -206,7 +307,7 @@ def _purchase(purchase: dict | None, *, physical: bool) -> str:
         ("Notes", purchase.get("notes")),
     ]
     heading = "Purchase and warranty"
-    return f"""    <section class="block">
+    return f"""    <section class="block meta-block">
       <h2>{heading}</h2>
       {_facts(facts)}
     </section>
@@ -221,7 +322,7 @@ def _subject(subject: dict | None) -> str:
             ("Severity", subject.get("severity_label")),
             ("Steps", str(subject.get("length") or "")),
         ]
-        return f"""    <section class="block">
+        return f"""    <section class="block meta-block">
       <h2>Loop</h2>
       {_facts(facts)}
     </section>
@@ -299,8 +400,9 @@ def _checklist(items: list[dict]) -> str:
             meta.append(item["confidence_label"])
         box = "☐" if item.get("checkbox", True) else ""
         extra = f'<span class="item-meta">{escape(" · ".join(meta))}</span>' if meta else ""
+        row_class = "check-row chain-row" if item.get("kind") == "step" else "check-row"
         rows.append(
-            f'<li class="check-row"><span class="box" aria-hidden="true">{box}</span>'
+            f'<li class="{row_class}"><span class="box" aria-hidden="true">{box}</span>'
             f'<span class="item-name">{escape(label)}</span>{extra}</li>'
         )
     return '<ul class="checklist">' + "".join(rows) + "</ul>"
@@ -315,8 +417,142 @@ def _facts(pairs: list[tuple[str, object]]) -> str:
         rows.append(_fact_row(label, text))
     if not rows:
         return ""
-    return '<dl class="facts">' + "".join(rows) + "</dl>"
+    return '<dl class="facts meta-block">' + "".join(rows) + "</dl>"
 
 
 def _fact_row(label: str, value: str) -> str:
     return f"<dt>{escape(label)}</dt><dd>{escape(value)}</dd>"
+
+
+def _inventory_counts(report: dict) -> str:
+    counts = report.get("counts") or {}
+    warranty = counts.get("warranty") or {}
+    facts = [
+        ("Physical devices", counts.get("physical_devices")),
+        ("Standalone HA devices", counts.get("standalone_ha_devices")),
+        ("Areas", counts.get("areas")),
+        ("No area", counts.get("unassigned") or ""),
+        ("In warranty", warranty.get("ok") or ""),
+        ("Ending within six months", warranty.get("soon") or ""),
+        ("Expired", warranty.get("expired") or ""),
+        ("No warranty recorded", warranty.get("none") or ""),
+    ]
+    return f"""    <section class="block inventory-summary meta-block">
+      <h2>Summary</h2>
+      {_facts(facts)}
+    </section>
+"""
+
+
+def _inventory_area(area: dict) -> str:
+    name = area.get("name") or "Unassigned"
+    physical = area.get("physical") or []
+    standalone = area.get("standalone") or []
+    count = len(physical) + len(standalone)
+    parts = [
+        '    <section class="block area-block">',
+        f'      <h2 class="area-name">{escape(name)} <span class="count">{count}</span></h2>',
+    ]
+    if physical:
+        parts.append('      <h3>Physical devices</h3>')
+        for item in physical:
+            parts.append(_physical_card(item))
+    if standalone:
+        parts.append('      <h3>Standalone HA devices</h3>')
+        parts.append(_standalone_table(standalone))
+    if not physical and not standalone:
+        parts.append('      <p class="empty">None.</p>')
+    parts.append("    </section>")
+    return "\n".join(parts)
+
+
+def _physical_card(item: dict) -> str:
+    facts = [
+        ("Manufacturer", item.get("manufacturer")),
+        ("Model", item.get("model")),
+        ("Integrations", item.get("integration")),
+        ("HA device records", str(item.get("member_count") or len(item.get("members") or []))),
+    ]
+    members = item.get("members") or []
+    member_html = ""
+    if members:
+        rows = []
+        for member in members:
+            bits = [member.get("integration") or "", member.get("manufacturer") or "", member.get("model") or ""]
+            extra = " · ".join(bit for bit in bits if bit)
+            missing = "" if member.get("present", True) else " · not in the latest refresh"
+            rows.append(
+                f'<li class="member-row"><span class="item-name">{escape(member.get("name") or "")}</span>'
+                f'<span class="item-meta">{escape(extra + missing)}</span></li>'
+            )
+        member_html = '<ul class="member-list">' + "".join(rows) + "</ul>"
+    purchase = _purchase_facts(item)
+    removed = "" if item.get("present", True) else ' <span class="item-meta">not in the latest refresh</span>'
+    return f"""      <article class="device-card">
+        <p class="physical-name">{escape(item.get("name") or "")}{removed}</p>
+        <p class="item-meta">Physical device</p>
+        {_facts(facts)}
+        {member_html}
+        {purchase}
+      </article>
+"""
+
+
+def _standalone_table(items: list[dict]) -> str:
+    rows = []
+    for item in items:
+        model = " ".join(bit for bit in (item.get("manufacturer") or "", item.get("model") or "") if bit)
+        purchase = _purchase_line(item)
+        removed = "" if item.get("present", True) else " · not in the latest refresh"
+        rows.append(
+            "<tr class=\"inventory-row\">"
+            f"<td>{escape(item.get('name') or '')}{escape(removed)}</td>"
+            f"<td>{escape(model)}</td>"
+            f"<td>{escape(item.get('integration') or '')}</td>"
+            f"<td>{escape(purchase)}</td>"
+            "</tr>"
+        )
+    return (
+        '<table class="inventory-table">'
+        "<thead><tr>"
+        "<th>Device</th><th>Manufacturer / model</th><th>Integration</th><th>Purchase and warranty</th>"
+        "</tr></thead>"
+        "<tbody>" + "".join(rows) + "</tbody></table>"
+    )
+
+
+def _purchase_facts(item: dict) -> str:
+    facts = [
+        ("Purchased", item.get("purchase_date")),
+        ("Store", item.get("store")),
+        ("Order", item.get("order_number")),
+        ("Price", item.get("price")),
+        ("Warranty ends", item.get("warranty_end")),
+        ("Warranty", item.get("warranty_label") or item.get("warranty_state")),
+        ("Notes", item.get("notes")),
+    ]
+    html = _facts(facts)
+    if not html:
+        return ""
+    return '<div class="purchase-block">' + html + "</div>"
+
+
+def _purchase_line(item: dict) -> str:
+    bits = []
+    if item.get("purchase_date"):
+        bits.append(f"Purchased {item['purchase_date']}")
+    if item.get("store"):
+        bits.append(item["store"])
+    if item.get("order_number"):
+        bits.append(item["order_number"])
+    if item.get("price"):
+        bits.append(item["price"])
+    if item.get("warranty_end"):
+        label = item.get("warranty_label") or item.get("warranty_state") or ""
+        warranty = f"Warranty {item['warranty_end']}"
+        if label:
+            warranty += f" ({label})"
+        bits.append(warranty)
+    if item.get("notes"):
+        bits.append(item["notes"])
+    return " · ".join(bits)

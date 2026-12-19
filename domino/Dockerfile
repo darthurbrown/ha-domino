@@ -1,7 +1,7 @@
 FROM ghcr.io/home-assistant/base:3.24
 
 COPY requirements.txt /tmp/requirements.txt
-RUN apk add --no-cache python3 py3-pip \
+RUN apk add --no-cache python3 py3-pip tzdata \
     && python3 -m pip install --no-cache-dir --break-system-packages -r /tmp/requirements.txt \
     && rm /tmp/requirements.txt
 

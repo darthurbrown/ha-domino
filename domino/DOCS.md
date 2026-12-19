@@ -34,6 +34,10 @@ A physical device is one piece of hardware. Home Assistant sometimes stores that
 
 On What breaks, an item page, a loop, or the loops list, **Print / Save as PDF** opens a point-in-time report. The header has the generated time and the map snapshot time. If the target is a physical device, or belongs to one, that hardware is at the top with its area, manufacturer, model, grouped HA records and purchase notes. Affected rows have a tick box so you can cross them off on paper. Generic names such as Battery keep the parent device beside them. A notes box is at the bottom. The printable page is black on white and does not include the sidebar, search or action buttons. It is a page of its own, so printing works inside the Home Assistant Ingress frame. Use the browser dialog to print or to save as PDF.
 
+Inventory and Physical devices also open **Print / Save as PDF**. That report lists physical hardware and standalone HA devices by area, with manufacturer, model, integrations and purchase notes. Unassigned devices are last. Each printed page has the generated time, Domino version and page number. Later pages reprint a continuation header. Device cards, table rows and the notes box stay on one page.
+
+Printout times use the Home Assistant timezone. Domino reads `time_zone` from `/api/config` during refresh and stores only that value.
+
 ## Purchase and warranty
 
 On a device page, a physical device page, or on Inventory, you can record a purchase date, store, order number, price, warranty end and notes. Discovery never overwrites them. When HA records are grouped, the notes live on the physical device. Warranties that end within six months are highlighted, and expired ones are marked. Export and import those columns as CSV. A column you leave out of an import is kept. A blank cell clears that field.
