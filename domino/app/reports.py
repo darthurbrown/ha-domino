@@ -12,9 +12,10 @@ from datetime import datetime, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .db import iso, utcnow
+from .display import manufacturer_model
 from .physical import PHYSICAL_KIND, group_detail, inventory_target, members_of, parent_device, physical_id_for
 from .privacy import warranty_state
-from .queries import impact, inventory, involved, loop_detail, loops, node_detail
+from .queries import impact, inventory, involved, loop_detail, loops, nest_inventory, node_detail
 
 KIND_LABEL = {
     "device": "Device",
@@ -276,8 +277,10 @@ _WARRANTY_LABEL = {
 def inventory_report(conn: sqlite3.Connection, *, generated_at: str | None = None) -> dict:
     rows = inventory(conn)
     stamp = _stamp(conn, generated_at)
-    physical_count = 0
+    grouped_count = 0
     standalone_count = 0
+    service_count = 0
+    stale_count = 0
     warranty = {"ok": 0, "soon": 0, "expired": 0, "invalid": 0, "none": 0}
     grouped: dict[str, dict] = {}
     unassigned = {
@@ -286,40 +289,66 @@ def inventory_report(conn: sqlite3.Connection, *, generated_at: str | None = Non
         "physical": [],
         "standalone": [],
     }
+    services = []
+    stale = []
+    hardware_items = []
     for row in rows:
         item = _inventory_item(conn, row)
+        if not item.get("present", True):
+            stale.append(item)
+            stale_count += 1
+            continue
+        if item.get("service"):
+            services.append(item)
+            service_count += 1
+            continue
         state = item.get("warranty_state") or ""
         if state in warranty:
             warranty[state] += 1
         else:
             warranty["none"] += 1
         if item["kind"] == PHYSICAL_KIND:
-            physical_count += 1
+            grouped_count += 1
         else:
             standalone_count += 1
+        hardware_items.append(item)
+    by_id = {item["node_id"]: item for item in hardware_items}
+
+    def bucket_for(item: dict) -> dict:
         area_name = (item.get("area") or "").strip()
+        parent = by_id.get(item.get("parent_id") or "")
+        if parent is not None:
+            area_name = (parent.get("area") or area_name).strip()
         if not area_name:
-            bucket = unassigned
-        else:
-            bucket = grouped.setdefault(
-                area_name,
-                {"name": area_name, "unassigned": False, "physical": [], "standalone": []},
-            )
+            return unassigned
+        return grouped.setdefault(
+            area_name,
+            {"name": area_name, "unassigned": False, "physical": [], "standalone": []},
+        )
+
+    for item in hardware_items:
+        bucket = bucket_for(item)
         if item["kind"] == PHYSICAL_KIND:
             bucket["physical"].append(item)
         else:
             bucket["standalone"].append(item)
+    for bucket in list(grouped.values()) + [unassigned]:
+        bucket["physical"] = _nest_area_items(bucket["physical"])
+        bucket["standalone"] = _nest_area_items(bucket["standalone"])
     areas = [grouped[name] for name in sorted(grouped, key=str.lower)]
     if unassigned["physical"] or unassigned["standalone"]:
         areas.append(unassigned)
     named_areas = len(grouped)
-    summary = _inventory_summary(physical_count, standalone_count, named_areas, unassigned, warranty)
+    physical_count = grouped_count + standalone_count
+    summary = _inventory_summary(
+        physical_count, grouped_count, standalone_count, named_areas, unassigned, warranty, service_count, stale_count
+    )
     return {
         "kind": "inventory",
         "title": "Device inventory",
         "heading": "Device inventory",
         "kicker": "Point-in-time inventory report",
-        "hint": "Physical hardware and standalone HA devices are grouped by area. Purchase and warranty notes appear where they have been recorded.",
+        "hint": "Physical hardware is grouped by area. Child devices sit under the parent they connect through. Services and software are listed separately. Purchase and warranty notes appear where they have been recorded.",
         "summary": summary,
         "generated_at": stamp["generated_at"],
         "snapshot_at": stamp["snapshot_at"],
@@ -338,9 +367,14 @@ def inventory_report(conn: sqlite3.Connection, *, generated_at: str | None = Non
         "subject": None,
         "sections": [],
         "areas": areas,
+        "services": services,
+        "stale": stale,
         "counts": {
             "physical_devices": physical_count,
+            "grouped_hardware": grouped_count,
             "standalone_ha_devices": standalone_count,
+            "services": service_count,
+            "stale": stale_count,
             "areas": named_areas,
             "unassigned": len(unassigned["physical"]) + len(unassigned["standalone"]),
             "warranty": warranty,
@@ -352,10 +386,24 @@ def inventory_report(conn: sqlite3.Connection, *, generated_at: str | None = Non
     }
 
 
+def _nest_area_items(items: list[dict]) -> list[dict]:
+    ids = {item["node_id"] for item in items}
+    local = []
+    for item in items:
+        copy = dict(item)
+        parent_id = copy.get("parent_id") or ""
+        if parent_id not in ids:
+            copy["parent_id"] = ""
+            copy["depth"] = 0
+        local.append(copy)
+    return nest_inventory(local)
+
+
 def _inventory_item(conn: sqlite3.Connection, row: dict) -> dict:
     item = dict(row)
     item["kind_label"] = KIND_LABEL.get(row.get("kind"), row.get("kind") or "")
     item["warranty_label"] = _WARRANTY_LABEL.get(row.get("warranty_state") or "", "")
+    item["manufacturer_model"] = manufacturer_model(item.get("manufacturer"), item.get("model"))
     if row.get("kind") == PHYSICAL_KIND:
         members = []
         integrations = []
@@ -414,19 +462,27 @@ def _device_integrations(conn: sqlite3.Connection, device_id: str) -> str:
 
 def _inventory_summary(
     physical_count: int,
+    grouped_count: int,
     standalone_count: int,
     named_areas: int,
     unassigned: dict,
     warranty: dict,
+    service_count: int = 0,
+    stale_count: int = 0,
 ) -> str:
     physical_label = f"{physical_count} physical device{'s' if physical_count != 1 else ''}"
+    grouped_label = f"{grouped_count} grouped hardware"
     standalone_label = f"{standalone_count} standalone HA device{'s' if standalone_count != 1 else ''}"
     area_label = f"{named_areas} area{'s' if named_areas != 1 else ''}"
     unassigned_count = len(unassigned["physical"]) + len(unassigned["standalone"])
     place = area_label
     if unassigned_count:
         place += f", plus {unassigned_count} with no area"
-    bits = [f"{physical_label} and {standalone_label} across {place}."]
+    bits = [f"{physical_label} ({grouped_label}, {standalone_label}) across {place}."]
+    if service_count:
+        bits.append(f"{service_count} service{'s' if service_count != 1 else ''} and software.")
+    if stale_count:
+        bits.append(f"{stale_count} not in the latest refresh.")
     warranty_bits = []
     if warranty.get("ok"):
         warranty_bits.append(f"{warranty['ok']} in warranty")

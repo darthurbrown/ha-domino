@@ -203,6 +203,14 @@ def _seed_options(db: Database) -> None:
         db.set_setting("refresh_time", refresh if _TIME.match(refresh) else "03:00")
     if db.get_setting("privacy_mode") is None:
         db.set_setting("privacy_mode", "1" if options.get("privacy_mode") else "0")
+    if db.get_setting("refresh_cadence") is None:
+        db.set_setting("refresh_cadence", "daily")
+    if db.get_setting("refresh_weekday") is None:
+        db.set_setting("refresh_weekday", "0")
+    if db.get_setting("refresh_monthday") is None:
+        db.set_setting("refresh_monthday", "1")
+    if db.get_setting("snapshot_retention_days") is None:
+        db.set_setting("snapshot_retention_days", "90")
     if db.get_setting("expected_offline_labels") is None:
         from .queries import parse_expected_offline_labels
 

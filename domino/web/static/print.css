@@ -135,10 +135,10 @@ h3 { font-size: 1rem; margin: 0.8rem 0 0.35rem; }
 }
 
 .check-row {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: 1.2rem minmax(0, 1fr);
   gap: 0.15rem 0.45rem;
-  align-items: baseline;
+  align-items: start;
   padding: 0.28rem 0;
   border-top: 1px solid var(--line);
 }
@@ -146,14 +146,18 @@ h3 { font-size: 1rem; margin: 0.8rem 0 0.35rem; }
 .check-row:first-child { border-top: 0; }
 
 .box {
-  flex: 0 0 1.2rem;
+  grid-column: 1;
+  grid-row: 1 / span 2;
   font-size: 1.05rem;
   line-height: 1.2;
 }
 
-.item-name { font-weight: 600; }
+.item-name {
+  grid-column: 2;
+  font-weight: 600;
+}
 .item-meta {
-  flex: 1 1 12rem;
+  grid-column: 2;
   font-size: 0.85rem;
 }
 
@@ -218,6 +222,13 @@ h3 { font-size: 1rem; margin: 0.8rem 0 0.35rem; }
 
 .area-continued-head { display: none; }
 
+.inventory-row.depth-1 td:first-child,
+.inventory-row.depth-2 td:first-child,
+.inventory-row.depth-3 td:first-child {
+  padding-left: 1.25rem;
+  text-align: left;
+}
+
 .area-continued-head th {
   font-family: var(--serif);
   font-size: 1rem;
@@ -260,12 +271,14 @@ h3 { font-size: 1rem; margin: 0.8rem 0 0.35rem; }
     page-break-inside: avoid;
   }
 
-  h1, h2, h3, .area-name {
+  h1, h2, h3, .area-name, .standalone-heading {
     break-after: avoid;
     page-break-after: avoid;
+    break-inside: avoid;
+    page-break-inside: avoid;
   }
 
-  h2 + *, h3 + *, .area-name + * {
+  h2 + *, h3 + *, .area-name + *, .standalone-heading + * {
     break-before: avoid;
     page-break-before: avoid;
   }
@@ -276,22 +289,18 @@ h3 { font-size: 1rem; margin: 0.8rem 0 0.35rem; }
     page-break-inside: avoid;
   }
 
-  /* Repeat the area name when a table continues, but pull the first
-     fragment up so the start page keeps a single area heading. */
   .standalone-heading {
-    background: #fff;
-    position: relative;
-    z-index: 2;
+    break-after: avoid;
+    page-break-after: avoid;
   }
 
+  /* Repeat the area name with the column headers. The label does not say
+     "(continued)" on the first fragment of a table. */
   .area-continued-head { display: table-row; }
-
-  .inventory-table {
-    margin-top: -1.55rem;
-  }
 }
 
 @page {
+  size: landscape;
   margin: 20mm 12mm 22mm 12mm;
 
   @top-left {

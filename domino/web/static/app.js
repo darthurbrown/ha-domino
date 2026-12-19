@@ -78,7 +78,7 @@ function pluralKind(kind, count) {
   if (Number(count) === 1) return label;
   if (label === "Entity") return "Entities";
   if (label === "Config entry") return "Config entries";
-  if (label === "Physical device") return "Physical devices";
+  if (label === "Physical device") return "Grouped hardware";
   if (label.endsWith("y") && !label.endsWith("ay")) return `${label.slice(0, -1)}ies`;
   return `${label}s`;
 }
@@ -129,7 +129,37 @@ function parentBeside(node) {
       ? `<a class="meta" href="${itemHref(node.physical_id)}">${esc(node.physical_name)}</a>`
       : `<span class="meta">${esc(node.physical_name)}</span>`);
   }
+  if (node.integration) bits.push(`<span class="meta">${esc(node.integration)}</span>`);
   return bits.length ? ` <span class="parent-beside">${bits.join(" · ")}</span>` : "";
+}
+
+function manufacturerModel(item) {
+  if (!item) return "";
+  if (item.manufacturer_model) return item.manufacturer_model;
+  const brand = String(item.manufacturer || "").trim();
+  const model = String(item.model || "").trim();
+  if (brand && model && model.toLowerCase().startsWith(brand.toLowerCase())) return model;
+  return [brand, model].filter(Boolean).join(" ");
+}
+
+function cadenceLabel(status) {
+  const cadence = (status && status.refresh_cadence) || "daily";
+  const time = (status && status.refresh_time) || "03:00";
+  if (cadence === "manual") return "manual refresh only";
+  if (cadence === "weekly") {
+    const days = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+    const day = days[Number(status.refresh_weekday || 0)] || "Monday";
+    return `weekly on ${day} at ${time}`;
+  }
+  if (cadence === "monthly") return `monthly on day ${status.refresh_monthday || "1"} at ${time}`;
+  return `daily at ${time}`;
+}
+
+function formatBytes(value) {
+  const size = Number(value) || 0;
+  if (size < 1024) return `${size} B`;
+  if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`;
+  return `${(size / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 function haLink(path) {
@@ -206,7 +236,7 @@ async function loadStatus() {
   const bits = [];
   if (status.ha_version) bits.push(`Home Assistant ${status.ha_version}`);
   if (status.last_refresh) bits.push(`refreshed ${when(status.last_refresh)}`);
-  if (status.refresh_time) bits.push(`nightly at ${status.refresh_time}`);
+  bits.push(cadenceLabel(status));
   document.querySelector("#status-line").textContent = bits.join(" · ");
   showError(status.last_error || "");
 }
@@ -235,8 +265,9 @@ async function renderOverview() {
   const physical = data.physical || {};
   const physicalTile = `
     <a class="stat" href="#/physical">
-      <b>${esc(physical.hardware || 0)}</b>
+      <b>${esc(physical.physical_devices || physical.hardware || 0)}</b>
       <span>Physical devices</span>
+      <span class="meta">${esc(physical.grouped_hardware || physical.grouped || 0)} grouped hardware · ${esc(physical.standalone_ha_devices || physical.ungrouped || 0)} standalone</span>
     </a>`;
   const counts = KIND_ORDER.filter((kind) => kind !== "physical_device" && data.counts[kind]).map((kind) => `
     <a class="stat" href="#/search?kind=${encodeURIComponent(kind)}">
@@ -492,7 +523,7 @@ function filtersHtml(filters, params) {
     <div class="filters">
       <select id="filter-kind" aria-label="Kind">
         ${option("", "All kinds", params.get("kind") || "")}
-        ${filters.kinds.map((kind) => option(kind, kindLabel(kind), params.get("kind") || "")).join("")}
+        ${filters.kinds.map((kind) => option(kind, kind === "physical_device" ? "Grouped hardware" : kindLabel(kind), params.get("kind") || "")).join("")}
       </select>
       <select id="filter-area" aria-label="Area">
         ${option("", "All areas", params.get("area") || "")}
@@ -516,7 +547,15 @@ async function renderSearch(params) {
   });
   const data = await api(`api/search?${query.toString()}`);
   const rows = data.results.length
-    ? `<ul class="list">${data.results.map((node) => `<li>${nodeLink(node)} ${node.physical ? `<a class="chip" href="${itemHref(node.physical.node_id)}">${esc(node.physical.name)}</a>` : ""} ${labelChips(node.labels)} <span class="mono meta">${esc(node.node_id)}</span></li>`).join("")}</ul>`
+    ? `<ul class="list">${data.results.map((node) => {
+        const physicalChip = node.physical && node.physical.name !== node.name
+          ? `<a class="chip" href="${itemHref(node.physical.node_id)}">${esc(node.physical.name)}</a>`
+          : "";
+        const context = node.kind === "device" || node.kind === "physical_device"
+          ? `<span class="meta">${esc([node.integration, manufacturerModel(node)].filter(Boolean).join(" · "))}</span>`
+          : "";
+        return `<li>${nodeLink(node)} ${physicalChip} ${labelChips(node.labels)} ${context}</li>`;
+      }).join("")}</ul>`
     : `<p class="empty">No matches.</p>`;
   page("Search", `
     <div class="page-head"><div><h1>Search</h1><p class="lede">${esc(data.total)} match${data.total === 1 ? "" : "es"}${q ? ` for “${esc(q)}”` : ""}.</p></div></div>
@@ -644,11 +683,17 @@ function groupingCard(node, data) {
     ? `<form id="rename-physical" class="row-actions"><label class="field"><span>Name</span><input id="physical-name" type="text" value="${esc(node.name)}"></label><button type="submit" class="tool">Rename</button></form>
        <p class="row-actions"><button type="button" class="tool" id="split-physical">Split back out</button></p>`
     : "";
-  const linkForm = node.kind === "device"
-    ? `<form id="link-physical" class="row-actions"><label class="field"><span>Link with HA device id</span><input id="link-device" type="text" placeholder="device:…"></label><button type="submit" class="tool">Link</button></form>`
-    : node.kind === "physical_device"
-      ? `<form id="link-physical" class="row-actions"><label class="field"><span>Add HA device id</span><input id="link-device" type="text" placeholder="device:…"></label><button type="submit" class="tool">Add</button></form>`
-      : "";
+  const linkForm = node.kind === "device" || node.kind === "physical_device"
+    ? `<form id="link-physical" class="stack">${devicePickerHtml({
+        formId: "link-physical",
+        label: node.kind === "physical_device" ? "Add HA device" : "Link with HA device",
+        submit: node.kind === "physical_device" ? "Add" : "Link",
+        multiple: false,
+        exclude: node.kind === "physical_device"
+          ? ((physical && physical.members) || []).map((member) => member.node_id)
+          : [node.node_id],
+      })}</form>`
+    : "";
   return `<article class="card">
     <h2>Physical device</h2>
     ${physical ? `<p><a href="${itemHref(physical.physical_id)}">${esc(physical.name)}</a> groups ${esc(physical.member_count)} HA device record${physical.member_count === 1 ? "" : "s"}.</p>` : `<p class="meta">One piece of hardware can appear as more than one HA device record.</p>`}
@@ -741,10 +786,13 @@ function bindGrouping(node, data) {
       showError(error.message);
     }
   });
+  bindDevicePicker("link-physical");
   const link = document.querySelector("#link-physical");
   if (link) link.addEventListener("submit", async (event) => {
     event.preventDefault();
-    const other = document.querySelector("#link-device").value.trim();
+    const selected = selectedPickerIds("link-physical");
+    const fallback = (document.querySelector("#link-physical-raw") || {}).value || "";
+    const other = selected[0] || fallback.trim();
     const payload = node.kind === "physical_device"
       ? { physical_id: node.node_id, device_ids: [other] }
       : { device_ids: [node.node_id, other] };
@@ -893,7 +941,10 @@ async function renderChanges(params) {
       <ul class="list">${groups[key].map((row) => `<li>
         ${row.node_id ? `<a href="${itemHref(row.node_id)}">${esc(row.node_name || row.node_id)}</a> ${chip(row.node_kind)}` : ""}
         ${row.device_name && row.device_name !== row.node_name ? `<a class="meta" href="${itemHref(row.device_id)}">${esc(row.device_name)}</a>` : ""}
-        <span>${esc(row.summary)}</span>
+        ${row.integration ? `<span class="meta">${esc(row.integration)}</span>` : ""}
+        ${row.entity_id ? `<span class="mono meta">${esc(row.entity_id)}</span>` : ""}
+        ${row.node_kind === "device" && row.manufacturer_model ? `<span class="meta">${esc(row.manufacturer_model)}</span>` : ""}
+        <span>${esc(changeSummary(key, row))}</span>
       </li>`).join("")}</ul>
     </section>`).join("");
   const taken = (data.snapshots || []).map((item) => when(item.taken_at)).join(", ");
@@ -917,6 +968,13 @@ async function renderChanges(params) {
   });
 }
 
+function changeSummary(kind, row) {
+  const summary = row.summary || "";
+  if (kind === "added" && / appeared$/.test(summary)) return "";
+  if (kind === "removed" && / disappeared$/.test(summary)) return "";
+  return summary;
+}
+
 function warrantyClass(state) {
   if (state === "soon" || state === "expired") return `row-${state}`;
   return "";
@@ -924,22 +982,33 @@ function warrantyClass(state) {
 
 async function renderInventory() {
   const data = await api("api/inventory");
-  const rows = data.devices.map((device) => `
-    <tr class="${warrantyClass(device.warranty_state)}">
-      <td><a href="${itemHref(device.node_id)}">${esc(device.name)}</a>${device.kind === "physical_device" ? ` ${chip("physical_device")}` : ""}${device.present ? "" : " <span class=\"meta\">removed</span>"}</td>
+  const hardware = data.devices.filter((device) => device.present && !device.service);
+  const services = data.devices.filter((device) => device.present && device.service);
+  const stale = data.devices.filter((device) => !device.present);
+  const grouped = hardware.filter((device) => device.kind === "physical_device").length;
+  const standalone = hardware.filter((device) => device.kind !== "physical_device").length;
+  const rowHtml = (device) => `
+    <tr class="${warrantyClass(device.warranty_state)}${device.depth ? " inventory-child" : ""}">
+      <td>${device.depth ? "↳ " : ""}<a href="${itemHref(device.node_id)}">${esc(device.name)}</a>${device.kind === "physical_device" ? ` ${chip("physical_device")}` : ""}${device.present ? "" : " <span class=\"meta\">not in the latest refresh</span>"}</td>
       <td>${esc(device.area)}</td>
       <td>${esc(device.labels)}</td>
-      <td>${esc(device.manufacturer)} ${esc(device.model)}</td>
+      <td>${esc(manufacturerModel(device))}</td>
       <td>${device.warranty_end ? `<span class="badge ${esc(device.warranty_state)}">${esc(device.warranty_end)}</span>` : ""}</td>
       <td>${esc(device.store)}</td>
       <td class="mono">${esc(device.ip_address)}</td>
       <td class="mono">${esc(device.serial_number)}</td>
-    </tr>`).join("");
+    </tr>`;
+  const table = (items, empty) => items.length
+    ? `<div class="table-wrap card"><table>
+        <thead><tr><th>Device</th><th>Area</th><th>Labels</th><th>Model</th><th>Warranty</th><th>Store</th><th>IP</th><th>Serial</th></tr></thead>
+        <tbody>${items.map(rowHtml).join("")}</tbody>
+      </table></div>`
+    : `<p class="empty">${esc(empty)}</p>`;
   page("Inventory", `
     <div class="page-head">
       <div>
         <h1>Purchase and warranty</h1>
-        <p class="lede">Filled in by you. A refresh never overwrites it. Warranties that end within six months are highlighted.</p>
+        <p class="lede">${esc(hardware.length)} physical devices: ${esc(grouped)} grouped hardware and ${esc(standalone)} standalone HA devices. Services and software stay separate so warranty tracking stays about hardware. Warranties that end within six months are highlighted.</p>
       </div>
       <div class="row-actions">
         ${printButton("inventory")}
@@ -947,12 +1016,13 @@ async function renderInventory() {
         <button type="button" class="tool" id="import-open">Import CSV</button>
       </div>
     </div>
-    <div class="table-wrap card">
-      <table>
-        <thead><tr><th>Device</th><th>Area</th><th>Labels</th><th>Model</th><th>Warranty</th><th>Store</th><th>IP</th><th>Serial</th></tr></thead>
-        <tbody>${rows}</tbody>
-      </table>
-    </div>
+    ${table(hardware, "No physical hardware in this refresh.")}
+    <section class="section inventory-section">
+      <h2>Services and software <span class="meta">${esc(services.length)}</span></h2>
+      <p class="meta">Home Assistant services, Supervisor add-ons, and other virtual records. They are left out of the physical-device and warranty counts.</p>
+      ${table(services, "No service or software records.")}
+    </section>
+    ${stale.length ? `<section class="section inventory-section"><h2>Not in the latest refresh <span class="meta">${esc(stale.length)}</span></h2>${table(stale, "")}</section>` : ""}
     <section class="section card hidden" id="import-panel">
       <h2>Import</h2>
       <p class="meta">Match a row by node id or by a unique device name. Columns you leave out are kept. A blank cell clears that field.</p>
@@ -1000,7 +1070,7 @@ async function renderPhysical() {
     <div class="page-head">
       <div>
         <h1>Physical devices</h1>
-        <p class="lede">${esc(counts.hardware || 0)} pieces of hardware from ${esc(counts.ha_devices || 0)} HA device records. ${esc(counts.grouped || 0)} grouped, ${esc(counts.ungrouped || 0)} still on their own.</p>
+        <p class="lede">${esc(counts.physical_devices || counts.hardware || 0)} physical devices from ${esc(counts.ha_devices || 0)} HA device records. ${esc(counts.grouped_hardware || counts.grouped || 0)} grouped hardware, ${esc(counts.standalone_ha_devices || counts.ungrouped || 0)} standalone HA devices.${counts.services ? ` ${esc(counts.services)} services and software.` : ""}${counts.stale ? ` ${esc(counts.stale)} not in the latest refresh.` : ""}</p>
       </div>
       <div class="row-actions">
         ${printButton("inventory")}
@@ -1017,18 +1087,21 @@ async function renderPhysical() {
     </section>
     <section class="section card">
       <h2>Link HA devices</h2>
-      <p class="meta">Enter two or more HA device ids, separated by commas. You can copy an id from a device page.</p>
+      <p class="meta">Search by device name, integration, or area, then select two or more HA device records. A raw id still works as a fallback.</p>
       <form id="manual-link" class="stack">
-        <label class="field"><span>HA device ids</span><input id="manual-ids" type="text" placeholder="device:…, device:…"></label>
+        ${devicePickerHtml({ formId: "manual-link", label: "HA devices", submit: "", multiple: true, exclude: [] })}
         <label class="field"><span>Name (optional)</span><input id="manual-name" type="text"></label>
         <p><button type="submit" class="tool accent">Link</button></p>
       </form>
     </section>
   `, "physical");
   bindGrouping({ kind: "physical_page", node_id: "" }, { physical: null });
+  bindDevicePicker("manual-link");
   document.querySelector("#manual-link").addEventListener("submit", async (event) => {
     event.preventDefault();
-    const ids = document.querySelector("#manual-ids").value.split(",").map((item) => item.trim()).filter(Boolean);
+    const ids = selectedPickerIds("manual-link");
+    const raw = ((document.querySelector("#manual-link-raw") || {}).value || "").split(",").map((item) => item.trim()).filter(Boolean);
+    raw.forEach((item) => { if (!ids.includes(item)) ids.push(item); });
     const name = document.querySelector("#manual-name").value.trim();
     try {
       const group = await api("api/physical/link", {
@@ -1041,6 +1114,71 @@ async function renderPhysical() {
       showError(error.message);
     }
   });
+}
+
+function devicePickerHtml({ formId, label, submit, multiple, exclude }) {
+  const excludeAttr = esc((exclude || []).join(","));
+  return `<div class="device-picker" data-picker="${esc(formId)}" data-multiple="${multiple ? "1" : "0"}" data-exclude="${excludeAttr}">
+    <label class="field"><span>${esc(label)}</span><input class="picker-search" type="search" placeholder="Search by name, integration, or area" autocomplete="off"></label>
+    <ul class="picker-results" hidden></ul>
+    <div class="picker-chosen"></div>
+    <label class="field"><span>Raw HA device id (optional fallback)</span><input id="${esc(formId)}-raw" class="picker-raw" type="text" placeholder="device:…"></label>
+    ${submit ? `<button type="submit" class="tool">${esc(submit)}</button>` : ""}
+  </div>`;
+}
+
+function selectedPickerIds(formId) {
+  const root = document.querySelector(`[data-picker="${formId}"]`);
+  if (!root) return [];
+  return Array.from(root.querySelectorAll("[data-device-id]")).map((item) => item.dataset.deviceId);
+}
+
+function bindDevicePicker(formId) {
+  const root = document.querySelector(`[data-picker="${formId}"]`);
+  if (!root) return;
+  const search = root.querySelector(".picker-search");
+  const results = root.querySelector(".picker-results");
+  const chosen = root.querySelector(".picker-chosen");
+  const multiple = root.dataset.multiple === "1";
+  const exclude = (root.dataset.exclude || "").split(",").filter(Boolean);
+  const selected = new Map();
+  const renderChosen = () => {
+    chosen.innerHTML = Array.from(selected.values()).map((device) => `
+      <button type="button" class="chip" data-device-id="${esc(device.node_id)}">${esc(device.name)} ×</button>
+    `).join("");
+    chosen.querySelectorAll("[data-device-id]").forEach((button) => {
+      button.addEventListener("click", () => {
+        selected.delete(button.dataset.deviceId);
+        renderChosen();
+      });
+    });
+  };
+  const load = async () => {
+    const query = new URLSearchParams();
+    if (search.value.trim()) query.set("q", search.value.trim());
+    if (exclude.length) query.set("exclude", exclude.join(","));
+    const data = await api(`api/devices?${query.toString()}`);
+    const devices = (data.devices || []).filter((device) => !selected.has(device.node_id));
+    results.hidden = !devices.length;
+    results.innerHTML = devices.slice(0, 40).map((device) => `
+      <li data-id="${esc(device.node_id)}">
+        <strong>${esc(device.name)}</strong>
+        <span class="meta">${esc([device.integration, device.area, manufacturerModel(device)].filter(Boolean).join(" · "))}</span>
+      </li>`).join("");
+    results.querySelectorAll("li").forEach((row) => {
+      row.addEventListener("click", () => {
+        const device = devices.find((item) => item.node_id === row.dataset.id);
+        if (!device) return;
+        if (!multiple) selected.clear();
+        selected.set(device.node_id, device);
+        renderChosen();
+        results.hidden = true;
+        search.value = "";
+      });
+    });
+  };
+  search.addEventListener("focus", () => { load().catch((error) => showError(error.message)); });
+  search.addEventListener("input", () => { load().catch((error) => showError(error.message)); });
 }
 
 async function renderSettings() {
@@ -1061,11 +1199,47 @@ async function renderSettings() {
         </form>
       </article>
       <article class="card">
-        <h2>Nightly refresh</h2>
-        <p>Local time, 24-hour. On demand refresh is the button in the header. The first refresh is a baseline; later ones record what appeared, disappeared or became unavailable.</p>
-        <form id="time-form" class="row-actions">
-          <label class="field"><span>Time</span><input id="refresh-time" type="time" value="${esc(status.refresh_time || "03:00")}" required></label>
-          <button type="submit" class="tool accent">Save</button>
+        <h2>Scheduled refresh</h2>
+        <p>Local time, using the browser clock. On demand refresh is the button in the header. The first refresh is a baseline; later ones record what appeared, disappeared or became unavailable.</p>
+        <form id="time-form" class="stack">
+          <label class="field"><span>Cadence</span>
+            <select id="refresh-cadence">
+              <option value="daily"${(status.refresh_cadence || "daily") === "daily" ? " selected" : ""}>Daily</option>
+              <option value="weekly"${status.refresh_cadence === "weekly" ? " selected" : ""}>Weekly</option>
+              <option value="monthly"${status.refresh_cadence === "monthly" ? " selected" : ""}>Monthly</option>
+              <option value="manual"${status.refresh_cadence === "manual" ? " selected" : ""}>Manual only</option>
+            </select>
+          </label>
+          <label class="field" id="weekday-field"><span>Day of week</span>
+            <select id="refresh-weekday">
+              ${["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"].map((day, index) => `<option value="${index}"${String(status.refresh_weekday || "0") === String(index) ? " selected" : ""}>${day}</option>`).join("")}
+            </select>
+          </label>
+          <label class="field" id="monthday-field"><span>Day of month</span>
+            <select id="refresh-monthday">
+              ${Array.from({ length: 28 }, (_, index) => `<option value="${index + 1}"${String(status.refresh_monthday || "1") === String(index + 1) ? " selected" : ""}>${index + 1}</option>`).join("")}
+            </select>
+          </label>
+          <label class="field"><span>Time</span><input id="refresh-time" type="time" value="${esc(status.refresh_time || "03:00")}"></label>
+          <p class="row-actions"><button type="submit" class="tool accent">Save</button></p>
+        </form>
+      </article>
+      <article class="card">
+        <h2>Snapshot retention</h2>
+        <p>Older refreshes are trimmed after each refresh. The latest snapshot is always kept. Current database size: ${esc(formatBytes(status.database_bytes))}. ${esc(status.snapshot_count || 0)} snapshot${Number(status.snapshot_count) === 1 ? "" : "s"} stored.</p>
+        <form id="retention-form" class="stack">
+          <label class="field"><span>Keep snapshots</span>
+            <select id="snapshot-retention">
+              <option value="30"${String(status.snapshot_retention_days) === "30" ? " selected" : ""}>Last 30 days</option>
+              <option value="90"${String(status.snapshot_retention_days || "90") === "90" ? " selected" : ""}>Last 90 days</option>
+              <option value="365"${String(status.snapshot_retention_days) === "365" ? " selected" : ""}>Last 365 days</option>
+              <option value="0"${String(status.snapshot_retention_days) === "0" ? " selected" : ""}>Keep all</option>
+            </select>
+          </label>
+          <p class="row-actions">
+            <button type="submit" class="tool accent">Save</button>
+            <button type="button" class="tool" id="trim-now">Trim now</button>
+          </p>
         </form>
       </article>
     </div>
@@ -1095,16 +1269,47 @@ async function renderSettings() {
       showError(error.message);
     }
   });
+  const cadence = document.querySelector("#refresh-cadence");
+  const syncCadenceFields = () => {
+    document.querySelector("#weekday-field").classList.toggle("hidden", cadence.value !== "weekly");
+    document.querySelector("#monthday-field").classList.toggle("hidden", cadence.value !== "monthly");
+    document.querySelector("#refresh-time").required = cadence.value !== "manual";
+  };
+  cadence.addEventListener("change", syncCadenceFields);
+  syncCadenceFields();
   document.querySelector("#time-form").addEventListener("submit", async (event) => {
     event.preventDefault();
-    const value = document.querySelector("#refresh-time").value;
     status = await api("api/settings", {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ refresh_time: value }),
+      body: JSON.stringify({
+        refresh_cadence: document.querySelector("#refresh-cadence").value,
+        refresh_weekday: document.querySelector("#refresh-weekday").value,
+        refresh_monthday: document.querySelector("#refresh-monthday").value,
+        refresh_time: document.querySelector("#refresh-time").value || status.refresh_time || "03:00",
+      }),
     });
     await loadStatus();
     route();
+  });
+  document.querySelector("#retention-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    status = await api("api/settings", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ snapshot_retention_days: document.querySelector("#snapshot-retention").value }),
+    });
+    await loadStatus();
+    route();
+  });
+  document.querySelector("#trim-now").addEventListener("click", async () => {
+    try {
+      status = await api("api/snapshots/trim", { method: "POST" });
+      await loadStatus();
+      route();
+    } catch (error) {
+      showError(error.message);
+    }
   });
 }
 

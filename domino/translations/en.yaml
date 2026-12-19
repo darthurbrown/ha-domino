@@ -1,7 +1,7 @@
 configuration:
   refresh_time:
-    name: Nightly refresh
-    description: Local time, 24-hour HH:MM, used the first time the app starts. After that, change it in the app.
+    name: Refresh time
+    description: Local time HH:MM, used the first time the app starts. After that, change the time and the cadence in the app.
   privacy_mode:
     name: Privacy / share mode
     description: Mask IP addresses, MAC addresses and serial numbers in the UI and in exports. Product codes are left as written. The database keeps the real values.

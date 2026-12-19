@@ -226,9 +226,10 @@ def test_print_footer_markup_and_page_margin_boxes(demo_db):
     assert "@bottom-right" in css
     assert 'content: "Page " counter(page) " of " counter(pages)' in css
     assert "margin: 20mm 12mm 22mm 12mm" in css
+    assert "size: landscape" in css
     assert "@page :first" in css
     assert "margin-top: 14mm" in css
-    assert version_label == "Domino v1.1.0"
+    assert version_label == "Domino v1.1.1"
     rejected = client.get("/print/footer.css", params={"generated": '"; } body { color: red'})
     assert rejected.status_code == 200
     assert "color: red" not in rejected.text
@@ -279,8 +280,12 @@ def test_inventory_report_groups_hardware_by_area(demo_db):
         report = inventory_report(demo_db._conn)
     assert report["kind"] == "inventory"
     assert report["title"] == "Device inventory"
-    assert report["counts"]["physical_devices"] == 1
+    assert report["counts"]["grouped_hardware"] == 1
+    assert report["counts"]["physical_devices"] == (
+        report["counts"]["grouped_hardware"] + report["counts"]["standalone_ha_devices"]
+    )
     assert report["counts"]["standalone_ha_devices"] >= 1
+    assert report["counts"]["services"] >= 1
     assert report["counts"]["areas"] >= 1
     assert report["ha_time_zone"] == "America/New_York"
     names = [area["name"] for area in report["areas"]]
@@ -307,6 +312,7 @@ def test_inventory_report_groups_hardware_by_area(demo_db):
     assert warranty["expired"] >= 1
     assert warranty["soon"] >= 1
     assert "physical device" in report["summary"]
+    assert "grouped hardware" in report["summary"]
     assert "Warranties:" in report["summary"]
 
 
@@ -328,10 +334,14 @@ def test_print_inventory_page_lists_areas_and_hardware(demo_db):
     assert "Unassigned" in html
     assert "Living room" in html
     assert "Standalone HA devices" in html
+    assert html.count("Standalone HA devices") >= 1
     assert "<thead>" in html
     assert "area-continued-head" in html
-    assert "Garage · Standalone HA devices (continued)" in html
-    assert "Hall · Standalone HA devices (continued)" in html
+    assert "Garage · Standalone HA devices" in html
+    assert "Hall · Standalone HA devices" in html
+    assert "Standalone HA devices (continued)" not in html
+    assert "Companion App" in html
+    assert "Services and software" in html
     assert 'class="summary"' not in html
     assert "1 physical device and" not in html
     css = client.get("/static/print.css").text
