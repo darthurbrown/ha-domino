@@ -49,4 +49,9 @@ def test_v010_database_file_opens_unchanged(tmp_path):
         ("device:dev_hue_bridge",),
     ).fetchone()
     assert row["name"] == "Hue Bridge"
+    tables = {
+        item["name"]
+        for item in check.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+    }
+    assert {"physical_devices", "physical_members", "physical_suggestions"} <= tables
     check.close()

@@ -2,7 +2,15 @@
 
 ## Unreleased
 
-- Circular-trigger detection. Domino walks writes, script calls, scenes, groups and custom events, skips hops that cannot fire the next trigger (for example `turn_off` against `to: on`), and reports each cycle once with its chain, mode, conditions, delays and disabled status. The release version stays 1.0.0.
+Domino 1.1 work in progress. The release version stays 1.0.0 until the remaining 1.1 features land.
+
+- Physical devices group one or more Home Assistant device records that are the same piece of hardware. Domino suggests a group when records share a MAC address or another hardware identifier already stored from the device registry. You can accept or dismiss a suggestion, link or unlink records, rename the physical device, and split a group back out.
+- Groupings, names and purchase notes survive a refresh. A missing HA device stays on the physical device as not in the latest refresh. A new record with the same hardware id is suggested for the existing group.
+- What breaks on a physical device, or on an HA device that belongs to one, walks the combined blast radius and puts the physical device at the top.
+- Purchase and warranty notes live on the physical device, so two HA records for one piece of hardware share one record. Existing per-device notes are copied across when the records are grouped.
+- Overview has a Physical devices tile. Search, Inventory and the Physical page list the groups and the HA records inside them.
+- What breaks and What changed show the parent device name beside an entity. The Since field and Show button on What changed no longer overlap at tablet widths.
+- Circular-trigger detection. Domino walks writes, script calls, scenes, groups and custom events, skips hops that cannot fire the next trigger (for example `turn_off` against `to: on`), and reports each cycle once with its chain, mode, conditions, delays and disabled status.
 
 ## 1.0.0
 

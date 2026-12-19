@@ -19,6 +19,19 @@ from . import __version__
 from .db import Database
 from .graph import ha_path
 from .inventory import InventoryError, clean_manual, export_csv, import_csv
+from .physical import (
+    PhysicalError,
+    accept_suggestion,
+    dismiss_suggestion,
+    inventory_target,
+    link_devices,
+    list_groups,
+    list_suggestions,
+    overview_counts,
+    rename_group,
+    split_group,
+    unlink_device,
+)
 from .privacy import mask_text, mask_value
 from .queries import (
     changes,
@@ -211,14 +224,15 @@ def create_app(
             return resolved, row
 
         resolved, node = _read(db, lookup)
-        if node is None or node["kind"] != "device":
+        if node is None or node["kind"] not in {"device", "physical_device"}:
             return JSONResponse({"error": "Purchase details can be stored on a device"}, status_code=404)
         try:
             fields = clean_manual(body)
         except (InventoryError, ValueError) as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
-        db.upsert_manual(resolved, fields)
-        return {"ok": True, "node_id": mask_text(resolved) if privacy else resolved}
+        target = _read(db, lambda conn: inventory_target(conn, resolved))
+        db.upsert_manual(target, fields)
+        return {"ok": True, "node_id": mask_text(target) if privacy else target}
 
     @app.get("/api/inventory.csv")
     def inventory_export():
@@ -237,24 +251,136 @@ def create_app(
         if not isinstance(text, str) or not text.strip():
             return JSONResponse({"error": "csv is required"}, status_code=400)
         devices = _read(db, inventory)
+        aliases = _read(db, _inventory_aliases)
         try:
-            result = import_csv(text, devices)
+            result = import_csv(text, devices, aliases=aliases)
         except InventoryError as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
         for item in result["updated"]:
-            existing = db.manual_for(item["node_id"]) or {field: "" for field in (
+            target = _read(db, lambda conn, node_id=item["node_id"]: inventory_target(conn, node_id))
+            existing = db.manual_for(target) or {field: "" for field in (
                 "purchase_date", "store", "order_number", "price", "warranty_end", "notes"
             )}
             merged = {field: existing.get(field, "") for field in (
                 "purchase_date", "store", "order_number", "price", "warranty_end", "notes"
             )}
             merged.update(item["fields"])
-            db.upsert_manual(item["node_id"], clean_manual(merged))
+            db.upsert_manual(target, clean_manual(merged))
         return {
             "updated": len(result["updated"]),
             "unmatched": result["unmatched"],
             "errors": result["errors"],
         }
+
+    @app.get("/api/physical")
+    def physical_route():
+        privacy = _privacy(db)
+
+        def run(conn):
+            return {
+                "groups": list_groups(conn),
+                "suggestions": list_suggestions(conn),
+                "counts": overview_counts(conn),
+            }
+
+        return _present(_read(db, run), privacy)
+
+    @app.post("/api/physical/link")
+    async def physical_link(request: Request):
+        body = await request.json()
+        privacy = _privacy(db)
+        device_ids = body.get("device_ids") or []
+        if not isinstance(device_ids, list):
+            return JSONResponse({"error": "device_ids must be a list"}, status_code=400)
+        name = body.get("name")
+        physical_id = str(body.get("physical_id") or "") or None
+
+        def run(conn):
+            resolved = [
+                resolve_node_id(conn, str(item)) if privacy else str(item) for item in device_ids
+            ]
+            target = resolve_node_id(conn, physical_id) if privacy and physical_id else physical_id
+            detail = link_devices(conn, resolved, name=name, physical_id=target)
+            conn.commit()
+            return detail
+
+        try:
+            return _present(_write(db, run), privacy)
+        except PhysicalError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+
+    @app.post("/api/physical/unlink")
+    async def physical_unlink(request: Request):
+        body = await request.json()
+        privacy = _privacy(db)
+        physical_id = str(body.get("physical_id") or "")
+        device_id = str(body.get("device_id") or "")
+
+        def run(conn):
+            group_id = resolve_node_id(conn, physical_id) if privacy else physical_id
+            if device_id:
+                member = resolve_node_id(conn, device_id) if privacy else device_id
+                detail = unlink_device(conn, group_id, member)
+            else:
+                split_group(conn, group_id)
+                detail = None
+            conn.commit()
+            return {"ok": True, "group": detail}
+
+        try:
+            return _present(_write(db, run), privacy)
+        except PhysicalError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+
+    @app.post("/api/physical/rename")
+    async def physical_rename(request: Request):
+        body = await request.json()
+        privacy = _privacy(db)
+        physical_id = str(body.get("physical_id") or "")
+        name = str(body.get("name") or "")
+
+        def run(conn):
+            group_id = resolve_node_id(conn, physical_id) if privacy else physical_id
+            detail = rename_group(conn, group_id, name)
+            conn.commit()
+            return detail
+
+        try:
+            return _present(_write(db, run), privacy)
+        except PhysicalError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+
+    @app.post("/api/physical/suggestions/accept")
+    async def physical_accept(request: Request):
+        body = await request.json()
+        suggestion_id = str(body.get("suggestion_id") or "")
+        name = body.get("name")
+        privacy = _privacy(db)
+
+        def run(conn):
+            detail = accept_suggestion(conn, suggestion_id, name=name)
+            conn.commit()
+            return detail
+
+        try:
+            return _present(_write(db, run), privacy)
+        except PhysicalError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+
+    @app.post("/api/physical/suggestions/dismiss")
+    async def physical_dismiss(request: Request):
+        body = await request.json()
+        suggestion_id = str(body.get("suggestion_id") or "")
+
+        def run(conn):
+            dismiss_suggestion(conn, suggestion_id)
+            conn.commit()
+            return {"ok": True}
+
+        try:
+            return _write(db, run)
+        except PhysicalError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
 
     @app.get("/api/settings")
     def settings_route():
@@ -297,6 +423,19 @@ def create_app(
 def _read(db: Database, fn):
     with db._lock:
         return fn(db._conn)
+
+
+def _write(db: Database, fn):
+    with db._lock:
+        return fn(db._conn)
+
+
+def _inventory_aliases(conn) -> dict[str, str]:
+    aliases = {}
+    for row in conn.execute("SELECT ha_device_id, physical_id FROM physical_members"):
+        aliases[row["ha_device_id"]] = row["physical_id"]
+        aliases[row["ha_device_id"].removeprefix("device:")] = row["physical_id"]
+    return aliases
 
 
 def _privacy(db: Database) -> bool:

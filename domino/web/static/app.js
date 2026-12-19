@@ -1,5 +1,6 @@
 const KIND_LABEL = {
   device: "Device",
+  physical_device: "Physical device",
   entity: "Entity",
   automation: "Automation",
   script: "Script",
@@ -21,7 +22,7 @@ const KIND_LABEL = {
 };
 
 const KIND_ORDER = [
-  "device", "entity", "automation", "script", "scene", "helper", "person", "zone",
+  "physical_device", "device", "entity", "automation", "script", "scene", "helper", "person", "zone",
   "area", "floor", "label", "integration", "config_entry", "dashboard", "view",
   "app", "blueprint", "event",
 ];
@@ -77,6 +78,7 @@ function pluralKind(kind, count) {
   if (Number(count) === 1) return label;
   if (label === "Entity") return "Entities";
   if (label === "Config entry") return "Config entries";
+  if (label === "Physical device") return "Physical devices";
   if (label.endsWith("y") && !label.endsWith("ay")) return `${label.slice(0, -1)}ies`;
   return `${label}s`;
 }
@@ -110,7 +112,24 @@ function confidenceBadge(item) {
 function nodeLink(node) {
   if (!node) return "";
   const missing = node.present === false ? " <span class=\"meta\">not in the latest refresh</span>" : "";
-  return `<a href="${itemHref(node.node_id)}">${esc(node.name)}</a> ${chip(node.kind)}${stateBadge(node.state_summary) ? " " + stateBadge(node.state_summary) : ""}${missing}`;
+  const parent = parentBeside(node);
+  return `<a href="${itemHref(node.node_id)}">${esc(node.name)}</a>${parent} ${chip(node.kind)}${stateBadge(node.state_summary) ? " " + stateBadge(node.state_summary) : ""}${missing}`;
+}
+
+function parentBeside(node) {
+  if (!node) return "";
+  const bits = [];
+  if (node.device_name && node.device_name !== node.name) {
+    bits.push(node.device_id
+      ? `<a class="meta" href="${itemHref(node.device_id)}">${esc(node.device_name)}</a>`
+      : `<span class="meta">${esc(node.device_name)}</span>`);
+  }
+  if (node.physical_name && node.physical_name !== node.name && node.physical_name !== node.device_name) {
+    bits.push(node.physical_id
+      ? `<a class="meta" href="${itemHref(node.physical_id)}">${esc(node.physical_name)}</a>`
+      : `<span class="meta">${esc(node.physical_name)}</span>`);
+  }
+  return bits.length ? ` <span class="parent-beside">${bits.join(" · ")}</span>` : "";
 }
 
 function haLink(path) {
@@ -202,11 +221,17 @@ function linkRows(items) {
 
 async function renderOverview() {
   const data = await api("api/overview");
-  const counts = KIND_ORDER.filter((kind) => data.counts[kind]).map((kind) => `
+  const physical = data.physical || {};
+  const physicalTile = `
+    <a class="stat" href="#/physical">
+      <b>${esc(physical.hardware || 0)}</b>
+      <span>Physical devices</span>
+    </a>`;
+  const counts = KIND_ORDER.filter((kind) => kind !== "physical_device" && data.counts[kind]).map((kind) => `
     <a class="stat" href="#/search?kind=${encodeURIComponent(kind)}">
       <b>${esc(data.counts[kind])}</b>
       <span>${esc(pluralKind(kind, data.counts[kind]))}</span>
-    </a>`).join("");
+    </a>`).join("") + physicalTile;
   const change = data.changes || {};
   const changeLine = ["added", "removed", "updated", "unavailable"]
     .filter((key) => change[key])
@@ -476,7 +501,7 @@ async function renderSearch(params) {
   });
   const data = await api(`api/search?${query.toString()}`);
   const rows = data.results.length
-    ? `<ul class="list">${data.results.map((node) => `<li>${nodeLink(node)} ${labelChips(node.labels)} <span class="mono meta">${esc(node.node_id)}</span></li>`).join("")}</ul>`
+    ? `<ul class="list">${data.results.map((node) => `<li>${nodeLink(node)} ${node.physical ? `<a class="chip" href="${itemHref(node.physical.node_id)}">${esc(node.physical.name)}</a>` : ""} ${labelChips(node.labels)} <span class="mono meta">${esc(node.node_id)}</span></li>`).join("")}</ul>`
     : `<p class="empty">No matches.</p>`;
   page("Search", `
     <div class="page-head"><div><h1>Search</h1><p class="lede">${esc(data.total)} match${data.total === 1 ? "" : "es"}${q ? ` for “${esc(q)}”` : ""}.</p></div></div>
@@ -531,10 +556,11 @@ async function renderItem(nodeId) {
   const warranty = manual && manual.warranty_end
     ? `<p><span class="badge ${esc(manual.warranty_state || "")}">Warranty ${esc(manual.warranty_state || "recorded")} ${esc(manual.warranty_end)}</span></p>`
     : "";
-  const purchase = node.kind === "device" ? `
+  const purchase = node.kind === "device" || node.kind === "physical_device" ? `
     <article class="card">
       <h2>Purchase and warranty</h2>
       ${warranty || `<p class="meta">Optional. Discovery never fills these in.</p>`}
+      ${data.physical && node.kind === "device" ? `<p class="meta">Stored on the physical device <a href="${itemHref(data.physical.physical_id)}">${esc(data.physical.name)}</a>.</p>` : ""}
       <dl class="facts">
         ${fact("Purchased", manual && manual.purchase_date)}
         ${fact("Store", manual && manual.store)}
@@ -545,9 +571,11 @@ async function renderItem(nodeId) {
       </dl>
       <p><button type="button" class="tool" id="edit-purchase">Edit</button></p>
     </article>` : "";
+  const grouping = groupingCard(node, data);
+  const impactId = data.physical ? data.physical.physical_id : node.node_id;
   const actions = `
     <div class="row-actions">
-      <a class="tool" href="#/impact/${encodeURIComponent(node.node_id)}">What breaks</a>
+      <a class="tool" href="#/impact/${encodeURIComponent(impactId)}">What breaks</a>
       <a class="tool" href="#/involved/${encodeURIComponent(node.node_id)}">Everything involved</a>
       ${haLink(node.ha_path)}
     </div>`;
@@ -576,12 +604,145 @@ async function renderItem(nodeId) {
         <article class="card"><h2>Where it sits</h2>${data.structure.length ? linkRows(data.structure) : `<dl class="facts">${facts}</dl>`}
           ${data.structure.length ? `<dl class="facts">${facts}</dl>` : ""}
         </article>
+        ${grouping}
         ${purchase}
       </div>
     </div>
   `);
   const edit = document.querySelector("#edit-purchase");
   if (edit) edit.addEventListener("click", () => openEditor(node, manual || {}));
+  bindGrouping(node, data);
+}
+
+function groupingCard(node, data) {
+  const physical = data.physical;
+  const suggestions = data.suggestions || [];
+  if (node.kind !== "device" && node.kind !== "physical_device" && !physical && !suggestions.length) return "";
+  const members = physical && physical.members
+    ? `<ul class="list">${physical.members.map((member) => `<li>${nodeLink(member)}${node.kind === "physical_device" ? ` <button type="button" class="tool unlink-member" data-device="${esc(member.node_id)}">Remove</button>` : ""}</li>`).join("")}</ul>`
+    : `<p class="empty">This HA device is not grouped yet.</p>`;
+  const suggestionRows = suggestions.length
+    ? suggestions.map((item) => suggestionHtml(item)).join("")
+    : "";
+  const rename = node.kind === "physical_device"
+    ? `<form id="rename-physical" class="row-actions"><label class="field"><span>Name</span><input id="physical-name" type="text" value="${esc(node.name)}"></label><button type="submit" class="tool">Rename</button></form>
+       <p class="row-actions"><button type="button" class="tool" id="split-physical">Split back out</button></p>`
+    : "";
+  const linkForm = node.kind === "device"
+    ? `<form id="link-physical" class="row-actions"><label class="field"><span>Link with HA device id</span><input id="link-device" type="text" placeholder="device:…"></label><button type="submit" class="tool">Link</button></form>`
+    : node.kind === "physical_device"
+      ? `<form id="link-physical" class="row-actions"><label class="field"><span>Add HA device id</span><input id="link-device" type="text" placeholder="device:…"></label><button type="submit" class="tool">Add</button></form>`
+      : "";
+  return `<article class="card">
+    <h2>Physical device</h2>
+    ${physical ? `<p><a href="${itemHref(physical.physical_id)}">${esc(physical.name)}</a> groups ${esc(physical.member_count)} HA device record${physical.member_count === 1 ? "" : "s"}.</p>` : `<p class="meta">One piece of hardware can appear as more than one HA device record.</p>`}
+    ${members}
+    ${rename}
+    ${linkForm}
+    ${suggestionRows}
+  </article>`;
+}
+
+function suggestionHtml(item) {
+  const devices = (item.devices || []).filter(Boolean).map((device) => nodeLink(device)).join(" ");
+  return `<div class="suggestion">
+    <p>Suggested grouping by ${esc(item.reason)} <span class="mono">${esc(item.identifier)}</span></p>
+    <p>${devices}</p>
+    <p class="row-actions">
+      <button type="button" class="tool accent accept-suggestion" data-id="${esc(item.suggestion_id)}">Accept</button>
+      <button type="button" class="tool dismiss-suggestion" data-id="${esc(item.suggestion_id)}">Dismiss</button>
+    </p>
+  </div>`;
+}
+
+function bindGrouping(node, data) {
+  document.querySelectorAll(".accept-suggestion").forEach((button) => {
+    button.addEventListener("click", async () => {
+      try {
+        const group = await api("api/physical/suggestions/accept", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ suggestion_id: button.dataset.id }),
+        });
+        go(`#/item/${encodeURIComponent(group.physical_id)}`);
+      } catch (error) {
+        showError(error.message);
+      }
+    });
+  });
+  document.querySelectorAll(".dismiss-suggestion").forEach((button) => {
+    button.addEventListener("click", async () => {
+      try {
+        await api("api/physical/suggestions/dismiss", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ suggestion_id: button.dataset.id }),
+        });
+        route();
+      } catch (error) {
+        showError(error.message);
+      }
+    });
+  });
+  document.querySelectorAll(".unlink-member").forEach((button) => {
+    button.addEventListener("click", async () => {
+      try {
+        await api("api/physical/unlink", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ physical_id: data.physical.physical_id, device_id: button.dataset.device }),
+        });
+        route();
+      } catch (error) {
+        showError(error.message);
+      }
+    });
+  });
+  const rename = document.querySelector("#rename-physical");
+  if (rename) rename.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    try {
+      await api("api/physical/rename", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ physical_id: node.node_id, name: document.querySelector("#physical-name").value }),
+      });
+      route();
+    } catch (error) {
+      showError(error.message);
+    }
+  });
+  const split = document.querySelector("#split-physical");
+  if (split) split.addEventListener("click", async () => {
+    try {
+      await api("api/physical/unlink", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ physical_id: node.node_id }),
+      });
+      go("#/physical");
+    } catch (error) {
+      showError(error.message);
+    }
+  });
+  const link = document.querySelector("#link-physical");
+  if (link) link.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const other = document.querySelector("#link-device").value.trim();
+    const payload = node.kind === "physical_device"
+      ? { physical_id: node.node_id, device_ids: [other] }
+      : { device_ids: [node.node_id, other] };
+    try {
+      const group = await api("api/physical/link", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      go(`#/item/${encodeURIComponent(group.physical_id)}`);
+    } catch (error) {
+      showError(error.message);
+    }
+  });
 }
 
 function openEditor(node, manual) {
@@ -652,11 +813,21 @@ function linkTable(rows) {
 
 async function renderImpact(nodeId) {
   const data = await api(`api/impact?id=${encodeURIComponent(nodeId)}`);
+  const physical = data.physical;
+  const requested = data.requested && data.requested.node_id !== data.root.node_id
+    ? `<p class="meta">Opened from <a href="${itemHref(data.requested.node_id)}">${esc(data.requested.name)}</a>. Combined blast radius for the physical device.</p>`
+    : "";
+  const members = physical && physical.members
+    ? `<p class="meta">HA device records: ${physical.members.map((member) => `<a href="${itemHref(member.node_id)}">${esc(member.name)}</a>`).join(", ")}</p>`
+    : "";
   page("What breaks", `
     <div class="page-head">
       <div>
-        <p class="meta"><a href="${itemHref(data.root.node_id)}">${esc(data.root.name)}</a></p>
+        <p class="meta"><a href="${itemHref(data.root.node_id)}">${esc(data.root.name)}</a> ${chip(data.root.kind)}</p>
         <h1>What breaks if this goes away</h1>
+        ${physical ? `<p class="lede">Physical device at the top of the hierarchy. Everything below is the combined blast radius of its HA device records.</p>` : ""}
+        ${requested}
+        ${members}
       </div>
       ${haLink(data.root.ha_path)}
     </div>
@@ -701,6 +872,7 @@ async function renderChanges(params) {
       <h2>${esc(CHANGE_LABEL[key])} <span class="meta">${groups[key].length}</span></h2>
       <ul class="list">${groups[key].map((row) => `<li>
         ${row.node_id ? `<a href="${itemHref(row.node_id)}">${esc(row.node_name || row.node_id)}</a> ${chip(row.node_kind)}` : ""}
+        ${row.device_name && row.device_name !== row.node_name ? `<a class="meta" href="${itemHref(row.device_id)}">${esc(row.device_name)}</a>` : ""}
         <span>${esc(row.summary)}</span>
       </li>`).join("")}</ul>
     </section>`).join("");
@@ -711,7 +883,7 @@ async function renderChanges(params) {
         <h1>What changed</h1>
         <p class="lede">${taken ? `Compared using the refresh${data.snapshots.length === 1 ? "" : "es"} at ${esc(taken)}.` : "No refresh has been stored yet."}</p>
       </div>
-      <form id="since-form" class="row-actions">
+      <form id="since-form" class="since-form">
         <label class="field"><span>Since</span><input id="since" type="date" value="${esc(since.slice(0, 10))}"></label>
         <button type="submit" class="tool">Show</button>
       </form>
@@ -734,7 +906,7 @@ async function renderInventory() {
   const data = await api("api/inventory");
   const rows = data.devices.map((device) => `
     <tr class="${warrantyClass(device.warranty_state)}">
-      <td><a href="${itemHref(device.node_id)}">${esc(device.name)}</a>${device.present ? "" : " <span class=\"meta\">removed</span>"}</td>
+      <td><a href="${itemHref(device.node_id)}">${esc(device.name)}</a>${device.kind === "physical_device" ? ` ${chip("physical_device")}` : ""}${device.present ? "" : " <span class=\"meta\">removed</span>"}</td>
       <td>${esc(device.area)}</td>
       <td>${esc(device.labels)}</td>
       <td>${esc(device.manufacturer)} ${esc(device.model)}</td>
@@ -784,6 +956,65 @@ async function renderInventory() {
       if (body.updated) route();
     } catch (error) {
       result.textContent = error.message;
+    }
+  });
+}
+
+async function renderPhysical() {
+  const data = await api("api/physical");
+  const counts = data.counts || {};
+  const suggestions = (data.suggestions || []).length
+    ? (data.suggestions || []).map((item) => suggestionHtml(item)).join("")
+    : `<p class="empty">No pending grouping suggestions.</p>`;
+  const groups = (data.groups || []).length
+    ? `<ul class="list">${data.groups.map((group) => `
+        <li>
+          <a href="${itemHref(group.physical_id)}">${esc(group.name)}</a>
+          ${chip("physical_device")}
+          <span class="meta">${esc(group.member_count)} HA device records</span>
+          ${(group.members || []).map((member) => `<a href="${itemHref(member.node_id)}">${esc(member.name)}</a>`).join(" · ")}
+        </li>`).join("")}</ul>`
+    : `<p class="empty">No physical devices are grouped yet. Accept a suggestion, or link two HA device records.</p>`;
+  page("Physical devices", `
+    <div class="page-head">
+      <div>
+        <h1>Physical devices</h1>
+        <p class="lede">${esc(counts.hardware || 0)} pieces of hardware from ${esc(counts.ha_devices || 0)} HA device records. ${esc(counts.grouped || 0)} grouped, ${esc(counts.ungrouped || 0)} still on their own.</p>
+      </div>
+    </div>
+    <section class="section card">
+      <h2>Suggested groupings <span class="meta">${esc((data.suggestions || []).length)}</span></h2>
+      <p class="meta">Domino suggests a group when HA device records share a MAC address or another hardware identifier from the device registry.</p>
+      ${suggestions}
+    </section>
+    <section class="section card">
+      <h2>Grouped hardware</h2>
+      ${groups}
+    </section>
+    <section class="section card">
+      <h2>Link HA devices</h2>
+      <p class="meta">Enter two or more HA device ids, separated by commas. You can copy an id from a device page.</p>
+      <form id="manual-link" class="stack">
+        <label class="field"><span>HA device ids</span><input id="manual-ids" type="text" placeholder="device:…, device:…"></label>
+        <label class="field"><span>Name (optional)</span><input id="manual-name" type="text"></label>
+        <p><button type="submit" class="tool accent">Link</button></p>
+      </form>
+    </section>
+  `, "physical");
+  bindGrouping({ kind: "physical_page", node_id: "" }, { physical: null });
+  document.querySelector("#manual-link").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const ids = document.querySelector("#manual-ids").value.split(",").map((item) => item.trim()).filter(Boolean);
+    const name = document.querySelector("#manual-name").value.trim();
+    try {
+      const group = await api("api/physical/link", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ device_ids: ids, name: name || undefined }),
+      });
+      go(`#/item/${encodeURIComponent(group.physical_id)}`);
+    } catch (error) {
+      showError(error.message);
     }
   });
 }
@@ -895,6 +1126,7 @@ async function route() {
     else if (head === "loops") await renderLoops();
     else if (head === "findings") await renderFindings();
     else if (head === "search") await renderSearch(params);
+    else if (head === "physical") await renderPhysical();
     else if (head === "item" && parts[1]) await renderItem(decodeURIComponent(parts[1]));
     else if (head === "impact" && parts[1]) await renderImpact(decodeURIComponent(parts[1]));
     else if (head === "involved" && parts[1]) await renderInvolved(decodeURIComponent(parts[1]));

@@ -14,6 +14,17 @@ from collections import defaultdict, deque
 from datetime import date
 
 from .loops import detect_loops, loops_for
+from .physical import (
+    PHYSICAL_KIND,
+    group_detail,
+    inventory_target,
+    list_groups,
+    list_suggestions,
+    members_of,
+    overview_counts,
+    parent_device,
+    physical_id_for,
+)
 from .privacy import mask_text, warranty_state
 from .rels import CONFIDENCE_LABELS, FORWARD_USE, IMPACT_FORWARD, STRUCTURAL, inbound_label, rel_label
 
@@ -31,6 +42,7 @@ _KIND_ORDER = [
     "view",
     "entity",
     "device",
+    "physical_device",
     "integration",
     "config_entry",
     "app",
@@ -48,9 +60,10 @@ _KIND_ORDER = [
 def overview(conn: sqlite3.Connection) -> dict:
     counts: dict[str, int] = {}
     for row in conn.execute(
-        "SELECT kind, COUNT(*) AS n FROM nodes WHERE present = 1 AND kind != 'dynamic' GROUP BY kind"
+        "SELECT kind, COUNT(*) AS n FROM nodes WHERE present = 1 AND kind NOT IN ('dynamic', 'physical_device') GROUP BY kind"
     ):
         counts[row["kind"]] = row["n"]
+    physical = overview_counts(conn)
     attention_entries = []
     ignored_entries = []
     for row in conn.execute(
@@ -100,6 +113,10 @@ def overview(conn: sqlite3.Connection) -> dict:
         FROM manual_fields m
         JOIN nodes n ON n.node_id = m.node_id
         WHERE m.warranty_end != ''
+          AND n.kind IN ('device', 'physical_device')
+          AND NOT (
+            n.kind = 'device' AND n.node_id IN (SELECT ha_device_id FROM physical_members)
+          )
         ORDER BY m.warranty_end
         """
     ):
@@ -114,6 +131,7 @@ def overview(conn: sqlite3.Connection) -> dict:
     loop_report = loops(conn)
     return {
         "counts": counts,
+        "physical": physical,
         "attention": attention_entries,
         "ignored": ignored_entries,
         "unavailable": unavailable,
@@ -160,8 +178,13 @@ def search(
         if integration_ids is not None and node["node_id"] not in integration_ids:
             continue
         labels = _attached_labels(node, _device_of(node, nodes, by_src), nodes)
+        parent = _parent_for_search(conn, node, nodes, by_src)
+        physical = _physical_brief(conn, node)
         if needle:
-            hay = " ".join(
+            member_names = " ".join(
+                item.get("name") or "" for item in (physical or {}).get("members") or []
+            )
+            own = " ".join(
                 [
                     node["name"] or "",
                     node["node_id"],
@@ -179,20 +202,38 @@ def search(
                     ),
                 ]
             ).lower()
+            related = " ".join(
+                [
+                    parent["name"] if parent else "",
+                    (physical or {}).get("name") or "",
+                    member_names,
+                ]
+            ).lower()
+            hay = f"{own} {related}"
             if needle not in hay:
                 continue
-            rank = 0 if (node["name"] or "").lower().startswith(needle) else 1
+            if (node["name"] or "").lower().startswith(needle):
+                rank = 0
+            elif needle in own:
+                rank = 1
+            else:
+                rank = 2
         else:
             rank = 1
-        ranked.append((rank, (node["name"] or "").lower(), node, labels))
+        ranked.append((rank, (node["name"] or "").lower(), node, labels, parent, physical))
     ranked.sort(key=lambda item: (item[0], item[1]))
     results = []
-    for _rank, _name, node, labels in ranked[:limit]:
+    for _rank, _name, node, labels, parent, physical in ranked[:limit]:
         brief = _brief(node)
         brief["labels"] = [
             {"node_id": item["node_id"], "name": item["name"], "inherited": item["inherited"]}
             for item in labels
         ]
+        if parent:
+            brief["device_name"] = parent.get("ha_device_name") or parent["name"]
+            brief["device_id"] = parent.get("ha_device_id") or parent["node_id"]
+        if physical:
+            brief["physical"] = {"node_id": physical["physical_id"], "name": physical["name"]}
         results.append(brief)
     return {"results": results, "total": len(ranked)}
 
@@ -204,6 +245,12 @@ def resolve_node_id(conn: sqlite3.Connection, node_id: str) -> str:
     found = conn.execute("SELECT node_id FROM nodes WHERE node_id = ?", (node_id,)).fetchone()
     if found is not None:
         return found["node_id"]
+    grouped = conn.execute(
+        "SELECT physical_id FROM physical_devices WHERE physical_id = ?",
+        (node_id,),
+    ).fetchone()
+    if grouped is not None:
+        return grouped["physical_id"]
     for row in conn.execute("SELECT node_id FROM nodes"):
         if mask_text(row["node_id"]) == node_id:
             return row["node_id"]
@@ -246,13 +293,20 @@ def node_detail(conn: sqlite3.Connection, node_id: str) -> dict | None:
                 link = _link(other, edge)
                 link["rel_label"] = inbound_label(edge["rel"])
                 structure.append(link)
-    manual = conn.execute("SELECT * FROM manual_fields WHERE node_id = ?", (node_id,)).fetchone()
+    manual_id = inventory_target(conn, node_id) if node["kind"] in {"device", PHYSICAL_KIND} else node_id
+    manual = conn.execute("SELECT * FROM manual_fields WHERE node_id = ?", (manual_id,)).fetchone()
     manual_fields = None
     if manual is not None:
         manual_fields = {key: manual[key] for key in manual.keys() if key != "node_id"}
         manual_fields["warranty_state"] = warranty_state(manual["warranty_end"])
+        manual_fields["stored_on"] = manual_id
     labels = _attached_labels(node, _device_of(node, nodes, by_src), nodes)
-    return {
+    physical = None
+    physical_id = physical_id_for(conn, node_id)
+    if physical_id:
+        physical = group_detail(conn, physical_id)
+    parent = parent_device(conn, node_id)
+    payload = {
         "node": _full(node),
         "labels": [
             {"node_id": item["node_id"], "name": item["name"], "inherited": item["inherited"]}
@@ -263,15 +317,40 @@ def node_detail(conn: sqlite3.Connection, node_id: str) -> dict | None:
         "structure": _sorted_links(structure),
         "manual": manual_fields,
         "loops": loops_for(node_id, loops(conn)),
+        "physical": physical,
+        "parent_device": parent,
+        "suggestions": [],
     }
+    if node["kind"] in {"device", PHYSICAL_KIND}:
+        payload["suggestions"] = [
+            item
+            for item in list_suggestions(conn)
+            if any(device and device.get("node_id") == node_id for device in item["devices"])
+            or item.get("physical_id") == node_id
+        ]
+    if node["kind"] == PHYSICAL_KIND and physical:
+        payload["members"] = physical["members"]
+        # Combined uses / used-by across the grouped HA device records.
+        member_uses, member_used_by, member_structure = _member_links(conn, nodes, by_src, by_dst, physical_id)
+        payload["uses"] = _sorted_links(uses + member_uses)
+        payload["used_by"] = _sorted_links(used_by + member_used_by)
+        payload["structure"] = _sorted_links(structure + member_structure)
+    return payload
 
 
 def impact(conn: sqlite3.Connection, node_id: str) -> dict | None:
     nodes, by_src, by_dst = _index(conn)
-    root = nodes.get(node_id)
-    if root is None:
+    requested = nodes.get(node_id)
+    if requested is None:
         return None
-    lost_ids = _lost_ids(conn, nodes, by_src, by_dst, node_id)
+    physical_id = physical_id_for(conn, node_id)
+    physical = group_detail(conn, physical_id) if physical_id else None
+    root_id = physical_id if physical_id and requested["kind"] in {"device", PHYSICAL_KIND} else node_id
+    root = nodes.get(root_id) or requested
+    if physical_id and root["kind"] == PHYSICAL_KIND:
+        lost_ids = _lost_ids_for_physical(conn, nodes, by_src, by_dst, physical_id)
+    else:
+        lost_ids = _lost_ids(conn, nodes, by_src, by_dst, node_id)
     reached = _impact_walk(conn, lost_ids)
     direct = []
     chain = []
@@ -282,27 +361,36 @@ def impact(conn: sqlite3.Connection, node_id: str) -> dict | None:
         bucket.append(item)
     _expand_affected_integrations(conn, nodes, by_src, by_dst, lost_ids, direct, chain)
     _add_event_listeners(nodes, by_src, by_dst, lost_ids, direct, chain)
-    direct_full = [_impact_row(nodes, item) for item in direct if item["node_id"] in nodes]
-    chain_full = [_impact_row(nodes, item) for item in chain if item["node_id"] in nodes]
+    direct_full = [_impact_row(nodes, item, conn) for item in direct if item["node_id"] in nodes]
+    chain_full = [_impact_row(nodes, item, conn) for item in chain if item["node_id"] in nodes]
     direct_full = [row for row in direct_full if row["node"]["kind"] != "dynamic"]
     chain_full = [row for row in chain_full if row["node"]["kind"] != "dynamic"]
     direct_full.sort(key=_impact_sort)
     chain_full.sort(key=_impact_sort)
-    lost_nodes = [_full(nodes[item]) for item in lost_ids if item in nodes and item != node_id]
+    lost_nodes = []
+    for item in lost_ids:
+        if item not in nodes or item == root_id:
+            continue
+        lost_nodes.append(_with_parent(conn, _full(nodes[item])))
     lost_nodes.sort(key=lambda item: (_kind_rank(item["kind"]), item["name"].lower()))
     affected = {item["node"]["node_id"] for item in direct_full + chain_full}
     affected |= {item["node_id"] for item in lost_nodes}
-    affected.add(node_id)
+    affected.add(root_id)
     link_rows = _navigation_links(nodes, by_dst, affected)
     link_rows.sort(key=lambda row: (row["depth"], row["node"]["name"].lower()))
-    return {
+    payload = {
         "root": _full(root),
+        "requested": _brief(requested),
         "summary": _impact_summary(root, lost_nodes, direct_full, chain_full),
         "lost": lost_nodes,
         "direct": direct_full,
         "chain": chain_full,
         "links": link_rows,
+        "physical": physical,
     }
+    if physical:
+        payload["root"]["ha_path"] = None
+    return payload
 
 
 def involved(conn: sqlite3.Connection, node_id: str) -> dict | None:
@@ -623,6 +711,8 @@ def _stored_label_ids(node: dict) -> list[str]:
 def _device_of(node, nodes, by_src):
     if node["kind"] == "device":
         return node
+    if node["kind"] == PHYSICAL_KIND:
+        return node
     for edge in by_src.get(node["node_id"], []):
         if edge["rel"] != "belongs_to_device":
             continue
@@ -630,6 +720,123 @@ def _device_of(node, nodes, by_src):
         if device is not None:
             return device
     return None
+
+
+def _physical_brief(conn, node) -> dict | None:
+    physical_id = physical_id_for(conn, node["node_id"])
+    if not physical_id:
+        return None
+    return group_detail(conn, physical_id)
+
+
+def _parent_for_search(conn, node, nodes, by_src) -> dict | None:
+    parent = parent_device(conn, node["node_id"])
+    if parent:
+        return parent
+    device = _device_of(node, nodes, by_src)
+    if device is None or device["node_id"] == node["node_id"]:
+        return None
+    return {"node_id": device["node_id"], "name": device["name"]}
+
+
+def _with_parent(conn, node: dict) -> dict:
+    parent = parent_device(conn, node["node_id"])
+    if parent:
+        node = dict(node)
+        # Prefer the physical parent when the HA record is grouped, so a
+        # blast-radius list names the piece of hardware rather than one
+        # integration's device record.
+        node["device_name"] = parent["name"]
+        node["device_id"] = parent["node_id"]
+        if parent["node_id"].startswith("physical:"):
+            node["physical_name"] = parent["name"]
+            node["physical_id"] = parent["node_id"]
+    return node
+
+
+def _change_device_name(conn, node_id: str | None, kind: str | None) -> str:
+    if not node_id:
+        return ""
+    parent = parent_device(conn, node_id)
+    if not parent:
+        return ""
+    if kind in {"entity", "helper", "automation", "script", "scene"}:
+        return parent.get("ha_device_name") or parent["name"]
+    return ""
+
+
+def _change_device_id(conn, node_id: str | None, kind: str | None) -> str:
+    if not node_id:
+        return ""
+    parent = parent_device(conn, node_id)
+    if not parent:
+        return ""
+    if kind in {"entity", "helper", "automation", "script", "scene"}:
+        return parent.get("ha_device_id") or parent["node_id"]
+    return ""
+
+
+def _member_links(conn, nodes, by_src, by_dst, physical_id: str):
+    uses = []
+    used_by = []
+    structure = []
+    seen_uses = set()
+    seen_used = set()
+    seen_structure = set()
+    for device_id in members_of(conn, physical_id):
+        device = nodes.get(device_id)
+        if device is None:
+            continue
+        structure.append(
+            {
+                "node": _brief(device),
+                "rel": "grouped_as",
+                "rel_label": inbound_label("grouped_as"),
+                "where_found": "physical",
+                "confidence": "explicit",
+                "confidence_label": "Explicit",
+                "detail": "",
+            }
+        )
+        for row in conn.execute("SELECT * FROM depends WHERE depender = ?", (device_id,)):
+            other = nodes.get(row["dependency"])
+            key = (row["dependency"], row["rel"])
+            if other and key not in seen_uses:
+                seen_uses.add(key)
+                uses.append(_link(other, row))
+        for row in conn.execute("SELECT * FROM depends WHERE dependency = ?", (device_id,)):
+            other = nodes.get(row["depender"])
+            key = (row["depender"], row["rel"])
+            if other and key not in seen_used:
+                seen_used.add(key)
+                used_by.append(_link(other, row))
+        for edge in by_src.get(device_id, []):
+            if edge["rel"] in STRUCTURAL and edge["rel"] != "grouped_as":
+                other = nodes.get(edge["dst"])
+                key = (edge["dst"], edge["rel"], "out")
+                if other and key not in seen_structure:
+                    seen_structure.add(key)
+                    structure.append(_link(other, edge))
+        for edge in by_dst.get(device_id, []):
+            if edge["rel"] in STRUCTURAL:
+                other = nodes.get(edge["src"])
+                key = (edge["src"], edge["rel"], "in")
+                if other and key not in seen_structure:
+                    seen_structure.add(key)
+                    link = _link(other, edge)
+                    link["rel_label"] = inbound_label(edge["rel"])
+                    structure.append(link)
+        for edge in by_dst.get(device_id, []):
+            if edge["rel"] != "belongs_to_device":
+                continue
+            entity_id = edge["src"]
+            for row in conn.execute("SELECT * FROM depends WHERE dependency = ?", (entity_id,)):
+                other = nodes.get(row["depender"])
+                key = (row["depender"], row["rel"])
+                if other and key not in seen_used:
+                    seen_used.add(key)
+                    used_by.append(_link(other, row))
+    return uses, used_by, structure
 
 
 def _device_is_down(device, nodes, by_dst) -> bool:
@@ -694,6 +901,8 @@ def changes(conn: sqlite3.Connection, since: str | None = None) -> dict:
                 "node_name": row["node_name"],
                 "node_kind": row["node_kind"],
                 "summary": row["summary"],
+                "device_name": _change_device_name(conn, row["node_id"], row["node_kind"]),
+                "device_id": _change_device_id(conn, row["node_id"], row["node_kind"]),
             }
             for row in rows
         ],
@@ -703,45 +912,112 @@ def changes(conn: sqlite3.Connection, since: str | None = None) -> dict:
 def inventory(conn: sqlite3.Connection, today: date | None = None) -> list[dict]:
     current = today or date.today()
     rows = []
+    grouped = {
+        row["ha_device_id"]
+        for row in conn.execute("SELECT ha_device_id FROM physical_members")
+    }
+    for node in conn.execute(
+        "SELECT * FROM nodes WHERE kind = 'physical_device' ORDER BY present DESC, name COLLATE NOCASE"
+    ):
+        rows.append(_inventory_row(conn, node, current, grouped=True))
     for node in conn.execute(
         "SELECT * FROM nodes WHERE kind = 'device' ORDER BY present DESC, name COLLATE NOCASE"
     ):
-        manual = conn.execute("SELECT * FROM manual_fields WHERE node_id = ?", (node["node_id"],)).fetchone()
-        attrs = json.loads(node["attrs_json"] or "{}")
+        if node["node_id"] in grouped:
+            continue
+        rows.append(_inventory_row(conn, node, current, grouped=False))
+    rows.sort(key=lambda item: ((not item["present"]), item["name"].lower()))
+    return rows
+
+
+def _inventory_row(conn, node, today, *, grouped: bool) -> dict:
+    manual = conn.execute("SELECT * FROM manual_fields WHERE node_id = ?", (node["node_id"],)).fetchone()
+    attrs = json.loads(node["attrs_json"] or "{}")
+    area_name = ""
+    labels = ""
+    manufacturer = attrs.get("manufacturer") or ""
+    model = attrs.get("model") or ""
+    ip_address = attrs.get("ip_address") or ""
+    mac = attrs.get("mac") or ""
+    serial = attrs.get("serial_number") or ""
+    if grouped:
+        member_ids = members_of(conn, node["node_id"])
+        areas = []
+        label_bits = []
+        manufacturers = []
+        models = []
+        ips = []
+        macs = []
+        serials = []
+        for member_id in member_ids:
+            member = conn.execute("SELECT * FROM nodes WHERE node_id = ?", (member_id,)).fetchone()
+            if member is None:
+                continue
+            member_attrs = json.loads(member["attrs_json"] or "{}")
+            area_id = member_attrs.get("area_id")
+            if area_id:
+                area = conn.execute("SELECT name FROM nodes WHERE node_id = ?", (f"area:{area_id}",)).fetchone()
+                if area and area["name"] not in areas:
+                    areas.append(area["name"])
+            label_text = _inventory_labels(conn, member_id, member_attrs)
+            if label_text:
+                label_bits.append(label_text)
+            if member_attrs.get("manufacturer"):
+                manufacturers.append(member_attrs["manufacturer"])
+            if member_attrs.get("model"):
+                models.append(member_attrs["model"])
+            if member_attrs.get("ip_address"):
+                ips.append(member_attrs["ip_address"])
+            if member_attrs.get("mac"):
+                macs.append(member_attrs["mac"])
+            if member_attrs.get("serial_number"):
+                serials.append(member_attrs["serial_number"])
+        area_name = "; ".join(areas)
+        labels = "; ".join(dict.fromkeys(label_bits))
+        manufacturer = manufacturers[0] if manufacturers else manufacturer
+        model = models[0] if models else model
+        ip_address = ips[0] if ips else ""
+        mac = macs[0] if macs else mac
+        serial = serials[0] if serials else serial
+    else:
         area_id = attrs.get("area_id")
-        area_name = None
         if area_id:
             area = conn.execute("SELECT name FROM nodes WHERE node_id = ?", (f"area:{area_id}",)).fetchone()
-            area_name = area["name"] if area else None
-        record = {
-            "node_id": node["node_id"],
-            "name": node["name"],
-            "present": bool(node["present"]),
-            "manufacturer": attrs.get("manufacturer") or "",
-            "model": attrs.get("model") or "",
-            "area": area_name or "",
-            "labels": _inventory_labels(conn, node["node_id"], attrs),
-            "ip_address": attrs.get("ip_address") or "",
-            "mac": attrs.get("mac") or "",
-            "serial_number": attrs.get("serial_number") or "",
-            "purchase_date": "",
-            "store": "",
-            "order_number": "",
-            "price": "",
-            "warranty_end": "",
-            "notes": "",
-            "warranty_state": "",
-        }
-        if manual is not None:
-            for key in ("purchase_date", "store", "order_number", "price", "warranty_end", "notes"):
-                record[key] = manual[key] or ""
-            record["warranty_state"] = warranty_state(manual["warranty_end"], current)
-        rows.append(record)
-    return rows
+            area_name = area["name"] if area else ""
+        labels = _inventory_labels(conn, node["node_id"], attrs)
+    record = {
+        "node_id": node["node_id"],
+        "name": node["name"],
+        "present": bool(node["present"]),
+        "kind": node["kind"],
+        "manufacturer": manufacturer,
+        "model": model,
+        "area": area_name or "",
+        "labels": labels,
+        "ip_address": ip_address,
+        "mac": mac,
+        "serial_number": serial,
+        "purchase_date": "",
+        "store": "",
+        "order_number": "",
+        "price": "",
+        "warranty_end": "",
+        "notes": "",
+        "warranty_state": "",
+        "member_count": attrs.get("member_count") or (1 if not grouped else 0),
+    }
+    if manual is not None:
+        for key in ("purchase_date", "store", "order_number", "price", "warranty_end", "notes"):
+            record[key] = manual[key] or ""
+        record["warranty_state"] = warranty_state(manual["warranty_end"], today)
+    return record
 
 
 def filters(conn: sqlite3.Connection) -> dict:
     kinds = [row["kind"] for row in conn.execute("SELECT DISTINCT kind FROM nodes WHERE present = 1 ORDER BY kind")]
+    if PHYSICAL_KIND not in kinds:
+        kinds.append(PHYSICAL_KIND)
+        kinds.sort()
     areas = [
         {"node_id": row["node_id"], "name": row["name"]}
         for row in conn.execute("SELECT node_id, name FROM nodes WHERE kind = 'area' AND present = 1 ORDER BY name")
@@ -761,6 +1037,18 @@ def filters(conn: sqlite3.Connection) -> dict:
     return {"kinds": kinds, "areas": areas, "domains": domains, "integrations": integrations}
 
 
+def _lost_ids_for_physical(conn, nodes, by_src, by_dst, physical_id: str) -> set[str]:
+    extra = {physical_id}
+    device_starts = set(members_of(conn, physical_id))
+    extra |= device_starts
+    if device_starts:
+        closure = _device_closure(conn, device_starts)
+        extra |= closure
+        for device_id in closure:
+            extra |= _edge_srcs(by_dst, device_id, "belongs_to_device")
+    return {item for item in extra if item in nodes}
+
+
 def _lost_ids(conn, nodes, by_src, by_dst, root_id: str) -> set[str]:
     root = nodes[root_id]
     kind = root["kind"]
@@ -773,6 +1061,8 @@ def _lost_ids(conn, nodes, by_src, by_dst, root_id: str) -> set[str]:
         device_starts |= _edge_srcs(by_dst, root_id, "provided_by")
     elif kind == "device":
         device_starts.add(root_id)
+    elif kind == PHYSICAL_KIND:
+        device_starts |= set(members_of(conn, root_id))
     elif kind == "area":
         device_starts |= {item for item in _edge_srcs(by_dst, root_id, "in_area") if nodes.get(item, {}).get("kind") == "device"}
         extra |= {item for item in _edge_srcs(by_dst, root_id, "in_area") if nodes.get(item, {}).get("kind") != "device"}
@@ -1128,10 +1418,13 @@ def _sorted_links(links: list[dict]) -> list[dict]:
     return sorted(links, key=lambda item: (item["rel"], item["node"]["kind"], item["node"]["name"].lower()))
 
 
-def _impact_row(nodes: dict, item: dict) -> dict:
+def _impact_row(nodes: dict, item: dict, conn: sqlite3.Connection | None = None) -> dict:
     confidence = item.get("confidence") or "explicit"
+    node = _brief(nodes[item["node_id"]])
+    if conn is not None:
+        node = _with_parent(conn, node)
     return {
-        "node": _brief(nodes[item["node_id"]]),
+        "node": node,
         "depth": item["depth"],
         "rel": item["rel"],
         "rel_label": rel_label(item["rel"]),
@@ -1189,6 +1482,7 @@ def _count_phrase(nodes: list[dict]) -> str:
         "view": "dashboard view",
         "entity": "entity",
         "device": "device",
+        "physical_device": "physical device",
         "integration": "integration",
         "config_entry": "config entry",
         "app": "app",
@@ -1203,6 +1497,7 @@ def _count_phrase(nodes: list[dict]) -> str:
                 "entity": "entities",
                 "dashboard view": "dashboard views",
                 "config entry": "config entries",
+                "physical device": "physical devices",
             }.get(label, label + "s")
         bits.append(f"{count} {label}")
     return _join(bits)

@@ -13,6 +13,7 @@ What Domino adds:
 - The full cascade. A script call, and an event that script fires which another automation listens for, are followed to the end of the chain.
 - A nightly diff of what changed.
 - Purchase and warranty notes, with CSV import and export.
+- Physical devices, so two HA records for the same hardware can share one blast radius and one purchase note.
 - Share mode, so a map can be posted when asking for help. IP addresses, MAC addresses, BSSIDs and serial numbers are masked, including inside names and entity ids. Product codes such as `M2-b7060e` and `03A52B` are left as written.
 - It does not need Spook installed.
 
@@ -37,9 +38,13 @@ Home Assistant's Related lookup follows the registry one step: the device, its e
 
 ![Everything involved in Goodnight: the script it calls, the scene, the lights, the Hue integration, and the dashboards those lights appear on.](docs/images/goodnight-involved.png)
 
-## Unreleased
+## Unreleased 1.1 work
 
-- **Loops** finds circular trigger chains across automations, scripts, scenes, groups and custom events. A write that cannot fire the next trigger is not counted. Each loop shows the chain, severity, and guards such as mode, conditions, delays and disabled automations. The app version stays 1.0.0.
+The version stays 1.0.0 until the rest of 1.1 lands.
+
+- Physical devices. When Home Assistant has two device records for the same hardware, Domino can group them. It suggests a group when the records share a MAC address or another hardware identifier from the device registry. What breaks then walks the combined blast radius, with the physical device at the top.
+- Purchase and warranty notes sit on the physical device when records are grouped, so one piece of hardware has one record.
+- **Loops** finds circular trigger chains across automations, scripts, scenes, groups and custom events. A write that cannot fire the next trigger is not counted. Each loop shows the chain, severity, and guards such as mode, conditions, delays and disabled automations.
 
 ## What 1.0.0 does
 

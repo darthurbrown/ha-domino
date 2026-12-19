@@ -643,13 +643,19 @@ def _label_ids(value) -> list[str]:
 def _device_attrs(device: dict) -> dict:
     macs = []
     ips = []
+    hardware_ids = []
     for connection in device.get("connections") or []:
         if not isinstance(connection, (list, tuple)) or len(connection) != 2:
             continue
         kind = str(connection[0]).lower()
-        value = str(connection[1])
+        value = str(connection[1]).strip()
+        if not value:
+            continue
         if kind == "mac":
             macs.append(value.upper())
+            hardware_ids.append({"kind": "mac", "value": value.upper()})
+        elif kind in {"zigbee", "bluetooth"}:
+            hardware_ids.append({"kind": kind, "value": value.upper()})
         elif kind in {"ip", "ipv4"} and _IPV4.match(value):
             ips.append(value)
     url = device.get("configuration_url") or ""
@@ -666,6 +672,8 @@ def _device_attrs(device: dict) -> dict:
         "serial_number": device.get("serial_number"),
         "mac": macs[0] if macs else None,
         "macs": macs or None,
+        "hardware_ids": hardware_ids or None,
+        "identifiers": _safe_identifiers(device.get("identifiers")) or None,
         "ip_address": ips[0] if ips else None,
         "area_id": device.get("area_id"),
         "disabled_by": device.get("disabled_by"),
@@ -676,6 +684,30 @@ def _device_attrs(device: dict) -> dict:
         "labels": _label_ids(device.get("labels")),
     }
     return scrub_stored({key: value for key, value in attrs.items() if value not in (None, "", [])})
+
+
+def _safe_identifiers(value) -> list[list[str]]:
+    """Keep registry identifier pairs that are safe to store.
+
+    Emails, tokens and other dropped values stay out, matching the rest of
+    the stored graph. The pairs are used later to suggest physical-device
+    groupings when two HA records share an unambiguous hardware id.
+    """
+    found: list[list[str]] = []
+    for item in value or []:
+        if not isinstance(item, (list, tuple)) or len(item) != 2:
+            continue
+        domain = str(item[0]).strip()
+        ident = str(item[1]).strip()
+        if not domain or not ident:
+            continue
+        lowered = ident.lower()
+        if "@" in ident or "token=" in lowered or "access_token=" in lowered:
+            continue
+        pair = [domain, ident]
+        if pair not in found:
+            found.append(pair)
+    return found
 
 
 def _device_name(device: dict) -> str:

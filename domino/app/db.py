@@ -109,8 +109,13 @@ class Database:
     def migrate(self) -> None:
         with self._lock:
             self._conn.executescript(SCHEMA)
+            from .physical import migrate as migrate_physical
+            from .physical import sync_physical
+
+            migrate_physical(self._conn)
             self._conn.execute("DROP VIEW IF EXISTS depends")
             self._conn.executescript(DEPENDS_VIEW)
+            sync_physical(self._conn)
             self._conn.commit()
 
     def close(self) -> None:
@@ -261,6 +266,8 @@ class Database:
                     changes.append(("updated", "node", node.node_id, summary))
 
             for node_id, previous in old_nodes.items():
+                if previous["kind"] == "physical_device":
+                    continue
                 if node_id in new_ids or previous["present"] == 0:
                     continue
                 self._conn.execute("UPDATE nodes SET present = 0 WHERE node_id = ?", (node_id,))
@@ -324,6 +331,9 @@ class Database:
                 """,
                 [(snapshot_id, kind, obj, node_id, summary) for kind, obj, node_id, summary in changes],
             )
+            from .physical import sync_physical
+
+            sync_physical(self._conn)
             self._conn.commit()
             return {
                 "snapshot_id": snapshot_id,
