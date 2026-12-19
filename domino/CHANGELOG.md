@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.3 - 2026-12-19
+
+- Short pill columns on aligned tables shrink to fit, so names keep the remaining width. Search and the other list pages use those tables.
+- What changed uses aligned Kind, Item, and Change tables. Routine live sensor value ticks are hidden until you choose to show them.
+- MCP is capitalized, and a rename is skipped when the names match after HTML entities are decoded.
+
 ## 1.1.2 - 2026-12-19
 
 - Header search is slimmer, and the section links stay on one desktop row with Refresh still visible.

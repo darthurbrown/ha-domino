@@ -19,6 +19,8 @@ from .display import (
     format_integration_name,
     format_state_value,
     is_disabled_record,
+    is_routine_sensor_tick,
+    is_self_identical_rename,
     is_service_device,
     manufacturer_model,
     preferred_member,
@@ -254,6 +256,7 @@ def search(
         brief["manufacturer_model"] = manufacturer_model(brief["manufacturer"], brief["model"])
         brief["area"] = _area_name_from_attrs(conn, attrs)
         brief["disabled"] = _node_disabled(conn, node)
+        brief["domain_label"] = format_integration_name(node.get("domain") or "", node.get("domain") or "")
         if node["kind"] in {"device", PHYSICAL_KIND}:
             brief["integration"] = _device_integration_names(conn, node["node_id"] if node["kind"] == "device" else "")
             if node["kind"] == PHYSICAL_KIND:
@@ -947,6 +950,14 @@ def changes(conn: sqlite3.Connection, since: str | None = None) -> dict:
                     if name and name not in names:
                         names.append(name)
             integration = ", ".join(names)
+        summary = decode_text(row["summary"])
+        if row["change_type"] == "updated" and is_self_identical_rename(summary):
+            continue
+        domain = ""
+        if node is not None:
+            domain = node["domain"] or ""
+        elif entity_id and "." in entity_id:
+            domain = entity_id.split(".", 1)[0]
         changes_out.append(
             {
                 "snapshot_id": row["snapshot_id"],
@@ -955,13 +966,20 @@ def changes(conn: sqlite3.Connection, since: str | None = None) -> dict:
                 "node_id": row["node_id"],
                 "node_name": present_name(row["node_kind"], row["node_name"] or row["node_id"] or ""),
                 "node_kind": row["node_kind"],
-                "summary": decode_text(row["summary"]),
+                "summary": summary,
                 "device_name": decode_text(_change_device_name(conn, row["node_id"], row["node_kind"])),
                 "device_id": _change_device_id(conn, row["node_id"], row["node_kind"]),
                 "integration": format_integration_list(integration),
                 "entity_id": entity_id,
                 "model": model,
                 "manufacturer_model": manufacturer_model(attrs.get("manufacturer"), model),
+                "routine_tick": is_routine_sensor_tick(
+                    change_type=row["change_type"],
+                    summary=summary,
+                    node_kind=kind,
+                    node_id=row["node_id"] or "",
+                    domain=domain,
+                ),
             }
         )
     return {

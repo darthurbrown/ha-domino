@@ -38,6 +38,12 @@ def previous_raw(current: dict | None = None) -> dict:
     for state in raw["states"]:
         if state["entity_id"] == "binary_sensor.bedroom_motion":
             state["state"] = "off"
+        if state["entity_id"] == "sensor.solar_power":
+            state["state"] = "612"
+        if state["entity_id"] == "sensor.battery_soc":
+            state["state"] = "79"
+        if state["entity_id"] == "sensor.office_temperature":
+            state["state"] = "21.2"
     for entry in raw["config_entries"]:
         if entry["entry_id"] == "ce_nut":
             entry["state"] = "loaded"
@@ -680,6 +686,7 @@ def _home(*, include_matter: bool, include_solar: bool, include_porch: bool, mot
             {"entry_id": "ce_homekit", "domain": "homekit_controller", "title": "HomeKit Controller", "state": "loaded", "source": "zeroconf"},
             {"entry_id": "ce_homekit_bridge", "domain": "homekit", "title": "HomeKit Bridge", "state": "loaded", "source": "user"},
             {"entry_id": "ce_smartthings", "domain": "smartthings", "title": "smartthings", "state": "loaded", "source": "user"},
+            {"entry_id": "ce_mcp", "domain": "mcp", "title": "mcp", "state": "loaded", "source": "user"},
             {"entry_id": "ce_matter", "domain": "matter", "title": "Matter Server", "state": "loaded", "source": "zeroconf"},
             {"entry_id": "ce_zha", "domain": "zha", "title": "Zigbee stick", "state": "loaded", "source": "usb"},
             {"entry_id": "ce_utility", "domain": "utility_meter", "title": "Daily solar", "state": "loaded", "source": "user"},
@@ -699,6 +706,7 @@ def _home(*, include_matter: bool, include_solar: bool, include_porch: bool, mot
             {"domain": "homekit_controller", "name": "HomeKit Controller", "dependencies": ["zeroconf"], "iot_class": "local_push"},
             {"domain": "homekit", "name": "homekit", "dependencies": [], "iot_class": "local_push"},
             {"domain": "smartthings", "name": "smartthings", "dependencies": [], "iot_class": "cloud_push"},
+            {"domain": "mcp", "name": "mcp", "dependencies": [], "iot_class": "local_push"},
             {"domain": "matter", "name": "Matter", "dependencies": ["zeroconf"], "iot_class": "local_push"},
             {"domain": "zha", "name": "Zigbee Home Automation", "dependencies": [], "iot_class": "local_polling"},
             {"domain": "zeroconf", "name": "Zero-configuration networking", "dependencies": [], "iot_class": "local_push"},
@@ -793,7 +801,7 @@ def _home(*, include_matter: bool, include_solar: bool, include_porch: bool, mot
                 "name": "Domino for Home Assistant",
                 "slug": "local_domino",
                 "state": "started",
-                "version": "1.1.2",
+                "version": "1.1.3",
                 "description": "This app.",
                 "repository": "local",
             },

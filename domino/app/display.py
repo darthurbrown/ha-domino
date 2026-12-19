@@ -76,6 +76,9 @@ _INTEGRATION_TITLES = {
     "nest": "Nest",
     "tuya": "Tuya",
     "zwave": "Z-Wave",
+    "mcp": "MCP",
+    "tts": "TTS",
+    "stt": "STT",
 }
 _ACRONYMS = frozenset(
     {
@@ -112,8 +115,25 @@ _ACRONYMS = frozenset(
         "rgb",
         "ir",
         "rf",
+        "mcp",
+        "tts",
+        "stt",
+        "url",
+        "json",
+        "yaml",
+        "csv",
+        "uuid",
+        "rest",
+        "ui",
+        "id",
     }
 )
+
+_STATE_TICK = re.compile(r"state changed from (.+) to (.+)$")
+_NUMERIC_STATE = re.compile(r"^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?%?$")
+_TICK_KINDS = frozenset({"entity", "helper", ""})
+_TICK_DOMAINS = frozenset({"sensor", "number", "input_number", "counter"})
+_RENAME_MARK = " is now called "
 
 
 def decode_text(value: object) -> str:
@@ -127,6 +147,20 @@ def decode_text(value: object) -> str:
     return decoded
 
 
+def names_equivalent(left: object, right: object) -> bool:
+    """True when two stored names are the same after HTML-entity decoding."""
+    return decode_text(left or "").strip() == decode_text(right or "").strip()
+
+
+def is_self_identical_rename(summary: object) -> bool:
+    """True for rename summaries whose two names match after decoding."""
+    text = decode_text(summary).strip()
+    if _RENAME_MARK not in text:
+        return False
+    before, after = text.split(_RENAME_MARK, 1)
+    return names_equivalent(before, after)
+
+
 def format_integration_name(name: object, domain: object = "") -> str:
     """Show a readable integration title when Home Assistant only stored a slug."""
     raw = decode_text(name).strip()
@@ -135,19 +169,30 @@ def format_integration_name(name: object, domain: object = "") -> str:
     if not candidate:
         return ""
     key = candidate.casefold()
-    if key in _INTEGRATION_TITLES and (_looks_like_slug(candidate) or candidate == slug or not raw):
-        return _INTEGRATION_TITLES[key]
-    if slug and candidate.casefold() == slug.casefold() and slug.casefold() in _INTEGRATION_TITLES:
-        return _INTEGRATION_TITLES[slug.casefold()]
+    titled = _INTEGRATION_TITLES.get(key)
+    if titled and (
+        _looks_like_slug(candidate)
+        or candidate.casefold() == slug.casefold()
+        or not raw
+        or candidate.casefold() == titled.casefold()
+    ):
+        return titled
+    if slug:
+        slug_key = slug.casefold()
+        slug_title = _INTEGRATION_TITLES.get(slug_key)
+        if slug_title and candidate.casefold() in {slug_key, slug_title.casefold()}:
+            return slug_title
     if _looks_like_slug(candidate):
         return _title_slug(candidate)
+    if key in _ACRONYMS and candidate.isalpha():
+        return candidate.upper()
     return candidate
 
 
 def present_name(kind: object, name: object, domain: object = "") -> str:
     """Decode a stored name and format integration slugs."""
     text = decode_text(name)
-    if str(kind or "") == "integration":
+    if str(kind or "") in {"integration", "config_entry"}:
         return format_integration_name(text, domain)
     return text
 
@@ -345,3 +390,35 @@ def _zone(tz_name: str):
         return ZoneInfo(name)
     except (ZoneInfoNotFoundError, ValueError):
         return None
+
+
+def is_numeric_state_value(value: object) -> bool:
+    text = str(value or "").strip()
+    return bool(text and _NUMERIC_STATE.match(text))
+
+
+def is_routine_sensor_tick(
+    *,
+    change_type: object,
+    summary: object,
+    node_kind: object = "",
+    node_id: object = "",
+    domain: object = "",
+) -> bool:
+    """True for a live numeric sensor (or numeric helper) state tick."""
+    if str(change_type or "") != "updated":
+        return False
+    match = _STATE_TICK.search(str(summary or ""))
+    if not match:
+        return False
+    before, after = match.group(1).strip(), match.group(2).strip()
+    if not (is_numeric_state_value(before) and is_numeric_state_value(after)):
+        return False
+    kind = str(node_kind or "").strip()
+    if kind not in _TICK_KINDS:
+        return False
+    entity_id = str(node_id or "").split(":", 1)[-1]
+    entity_domain = str(domain or "").strip() or (entity_id.split(".", 1)[0] if "." in entity_id else "")
+    if entity_domain and entity_domain not in _TICK_DOMAINS:
+        return kind in {"entity", "helper"}
+    return True

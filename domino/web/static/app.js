@@ -143,10 +143,18 @@ function nodeLink(node, options) {
   return `<a href="${itemHref(node.node_id)}">${esc(node.name)}</a>${parent}${kind}${state}${missing}`;
 }
 
-function alignedTable(headers, rows, empty) {
+function alignedTable(headers, rows, empty, options) {
   if (!rows || !rows.length) return `<p class="empty">${esc(empty || "Nothing recorded.")}</p>`;
-  const head = headers.map((header) => `<th>${esc(header)}</th>`).join("");
-  return `<div class="table-wrap"><table class="aligned-table"><thead><tr>${head}</tr></thead><tbody>${rows.join("")}</tbody></table></div>`;
+  const opts = options || {};
+  const tableClass = opts.className ? `aligned-table ${opts.className}` : "aligned-table";
+  const head = headers.map((header) => {
+    if (header && typeof header === "object") {
+      const cls = header.className ? ` class="${esc(header.className)}"` : "";
+      return `<th${cls}>${esc(header.label)}</th>`;
+    }
+    return `<th>${esc(header)}</th>`;
+  }).join("");
+  return `<div class="table-wrap"><table class="${tableClass}"><thead><tr>${head}</tr></thead><tbody>${rows.join("")}</tbody></table></div>`;
 }
 
 function nodeTable(items, empty, options) {
@@ -160,12 +168,16 @@ function nodeTable(items, empty, options) {
     const detail = item.detail ? `<span class="meta">${esc(item.detail)}</span>` : "";
     const where = item.where_found ? `<span class="meta">${esc(item.where_found)}</span>` : "";
     return `<tr>
-      <td class="col-status">${pill}</td>
+      <td class="col-status col-fit">${pill}</td>
       <td class="col-main">${nodeLink(node, { hideKind: true, hideState: true })} ${confidenceBadge(item)} ${detail} ${where}</td>
-      <td class="col-kind">${esc(kindLabel(node.kind))}</td>
+      <td class="col-kind col-fit">${esc(kindLabel(node.kind))}</td>
     </tr>`;
   });
-  return alignedTable(["Status", "Name", "Kind"], rows, empty).replace("<th>Kind</th>", '<th class="col-kind">Kind</th>');
+  return alignedTable([
+    { label: "Status", className: "col-status col-fit" },
+    { label: "Name", className: "col-main" },
+    { label: "Kind", className: "col-kind col-fit" },
+  ], rows, empty);
 }
 
 function parentBeside(node) {
@@ -297,20 +309,32 @@ function page(title, body, nav) {
   document.title = title ? `${title} · Domino` : "Domino";
   setNav(nav || "");
   if ((nav || "") !== "search") searchInput.value = "";
-  main.classList.toggle("wide", nav === "inventory");
+  main.classList.toggle("wide", nav === "inventory" || nav === "search" || nav === "changes");
   main.innerHTML = body;
 }
 
 function linkRows(items) {
   if (!items || !items.length) return `<p class="empty">Nothing recorded.</p>`;
-  return `<ul class="list">${items.map((item) => `
-    <li>
-      <span class="meta">${esc(item.rel_label || item.rel || "")}</span>
-      ${nodeLink(item.node)}
-      ${confidenceBadge(item)}
-      ${item.where_found ? `<span class="meta">${esc(item.where_found)}</span>` : ""}
-      ${item.detail ? `<span class="mono meta">${esc(item.detail)}</span>` : ""}
-    </li>`).join("")}</ul>`;
+  const rows = items.map((item) => {
+    const node = item.node || {};
+    const extra = [
+      confidenceBadge(item),
+      item.where_found && item.where_found !== item.confidence ? `<span class="meta">${esc(item.where_found)}</span>` : "",
+      item.detail ? `<span class="mono meta">${esc(item.detail)}</span>` : "",
+    ].filter(Boolean).join(" ");
+    return `<tr>
+      <td class="col-main">${nodeLink(node, { hideKind: true, hideState: true })}${extra ? ` ${extra}` : ""}</td>
+      <td class="col-how col-fit">${esc(item.rel_label || item.rel || "")}</td>
+      <td class="col-kind col-fit">${chip(node.kind)}</td>
+      <td class="col-status col-fit">${stateBadge(node.state_summary)}</td>
+    </tr>`;
+  });
+  return alignedTable([
+    { label: "Name", className: "col-main" },
+    { label: "How", className: "col-how col-fit" },
+    { label: "Kind", className: "col-kind col-fit" },
+    { label: "Status", className: "col-status col-fit" },
+  ], rows, "Nothing recorded.", { className: "rel-table" });
 }
 
 async function renderOverview() {
@@ -347,11 +371,13 @@ async function renderOverview() {
     ? `<p class="meta"><a href="#/health">${esc(expectedCount)} expected offline</a>, not counted as a problem.</p>`
     : "";
   const warrantyList = (items, label) => items.length
-    ? `<ul class="list">${items.map((item) => `
-        <li class="${esc(item.warranty_state)}">
-          <a href="${itemHref(item.node_id)}">${esc(item.name)}</a>
-          <span class="badge ${esc(item.warranty_state)}">${esc(label)} ${esc(item.warranty_end)}</span>
-        </li>`).join("")}</ul>`
+    ? alignedTable([
+        { label: "Name", className: "col-main" },
+        { label: "Warranty", className: "col-status col-fit" },
+      ], items.map((item) => `<tr class="${esc(item.warranty_state)}">
+        <td class="col-main"><a href="${itemHref(item.node_id)}">${esc(item.name)}</a></td>
+        <td class="col-status col-fit"><span class="badge ${esc(item.warranty_state)}">${esc(label)} ${esc(item.warranty_end)}</span></td>
+      </tr>`), "None.")
     : `<p class="empty">None.</p>`;
   const unused = data.unused.hints.length
     ? unusedTable(data.unused.hints)
@@ -417,12 +443,16 @@ function unusedTable(hints) {
   const rows = (hints || []).map((node) => {
     const state = formatStateValue(node.state_summary || node.display_state || "");
     return `<tr>
-      <td class="col-status">${statusPill(kindLabel(node.kind))}</td>
+      <td class="col-status col-fit">${statusPill(kindLabel(node.kind))}</td>
       <td class="col-main">${nodeLink(node, { hideKind: true, hideState: true })}</td>
-      <td class="col-state">${esc(state)}</td>
+      <td class="col-state col-fit">${esc(state)}</td>
     </tr>`;
   });
-  return alignedTable(["Type", "Name", "State"], rows, "No unused helpers, scripts or scenes in the sample.");
+  return alignedTable([
+    { label: "Type", className: "col-status col-fit" },
+    { label: "Name", className: "col-main" },
+    { label: "State", className: "col-state col-fit" },
+  ], rows, "No unused helpers, scripts or scenes in the sample.");
 }
 
 function ignoredSection(items) {
@@ -457,11 +487,15 @@ function severityBadge(loop) {
 function loopList(loops, empty) {
   if (!loops || !loops.length) return `<p class="empty">${esc(empty)}</p>`;
   const rows = loops.map((loop) => `<tr>
-      <td class="col-status">${severityBadge(loop)}</td>
+      <td class="col-status col-fit">${severityBadge(loop)}</td>
       <td class="col-main"><a href="#/loops/${encodeURIComponent(loop.id)}">${esc(loop.summary)}</a></td>
-      <td class="col-steps">${esc(loop.length)} step${loop.length === 1 ? "" : "s"}</td>
+      <td class="col-steps col-fit">${esc(loop.length)} step${loop.length === 1 ? "" : "s"}</td>
     </tr>`);
-  return alignedTable(["Status", "Loop", "Steps"], rows, empty);
+  return alignedTable([
+    { label: "Status", className: "col-status col-fit" },
+    { label: "Loop", className: "col-main" },
+    { label: "Steps", className: "col-steps col-fit" },
+  ], rows, empty);
 }
 
 function loopChain(loop) {
@@ -619,15 +653,7 @@ async function renderSearch(params) {
   if (includeDisabled) query.set("include_disabled", "true");
   const data = await api(`api/search?${query.toString()}`);
   const rows = data.results.length
-    ? `<ul class="list">${data.results.map((node) => {
-        const physicalChip = node.physical && node.physical.name !== node.name
-          ? `<a class="chip" href="${itemHref(node.physical.node_id)}">${esc(node.physical.name)}</a>`
-          : "";
-        const context = node.kind === "device" || node.kind === "physical_device"
-          ? `<span class="meta">${esc(manufacturerModel(node))}</span>`
-          : "";
-        return `<li>${nodeLink(node)} ${physicalChip} ${labelChips(node.labels)} ${context}</li>`;
-      }).join("")}</ul>`
+    ? searchTable(data.results)
     : `<p class="empty">No matches.</p>`;
   page("Search", `
     <div class="page-head"><div><h1>Search</h1><p class="lede">${esc(data.total)} match${data.total === 1 ? "" : "es"}${q ? ` for “${esc(q)}”` : ""}.</p></div></div>
@@ -654,6 +680,50 @@ async function renderSearch(params) {
       go(`#/search${text ? `?${text}` : ""}`);
     });
   });
+}
+
+function searchContext(node) {
+  const bits = [];
+  if (node.device_name && node.device_name !== node.name) {
+    bits.push(node.device_id
+      ? `<a class="meta" href="${itemHref(node.device_id)}">${esc(node.device_name)}</a>`
+      : `<span class="meta">${esc(node.device_name)}</span>`);
+  }
+  if (node.physical && node.physical.name && node.physical.name !== node.name && node.physical.name !== node.device_name) {
+    bits.push(`<a class="meta" href="${itemHref(node.physical.node_id)}">${esc(node.physical.name)}</a>`);
+  }
+  if (node.integration) {
+    bits.push(`<span class="meta">${esc(node.integration)}</span>`);
+  }
+  if (node.area) bits.push(`<span class="meta">${esc(node.area)}</span>`);
+  const model = (node.kind === "device" || node.kind === "physical_device") ? manufacturerModel(node) : "";
+  if (model) bits.push(`<span class="meta">${esc(model)}</span>`);
+  if (node.labels && node.labels.length) {
+    bits.push(node.labels.map((label) => `<a class="chip" href="${itemHref(label.node_id)}">${esc(label.name)}</a>`).join(" "));
+  }
+  if (!bits.length && (node.domain_label || node.domain)) {
+    bits.push(`<span class="meta">${esc(node.domain_label || node.domain)}</span>`);
+  }
+  if (!bits.length && node.node_id) {
+    const ident = String(node.node_id).split(":").slice(1).join(":");
+    if (ident) bits.push(`<span class="mono meta">${esc(ident)}</span>`);
+  }
+  return bits.join(" · ");
+}
+
+function searchTable(results) {
+  const rows = (results || []).map((node) => `<tr>
+      <td class="col-main"><a href="${itemHref(node.node_id)}">${esc(node.name)}</a>${node.present === false ? ` <span class="meta">not in the latest refresh</span>` : ""}</td>
+      <td class="col-context">${searchContext(node)}</td>
+      <td class="col-kind col-fit">${chip(node.kind)}</td>
+      <td class="col-status col-fit">${stateBadge(node.state_summary)}</td>
+    </tr>`);
+  return alignedTable([
+    { label: "Name", className: "col-main" },
+    { label: "Context", className: "col-context" },
+    { label: "Kind", className: "col-kind col-fit" },
+    { label: "Status", className: "col-status col-fit" },
+  ], rows, "No matches.", { className: "search-table" });
 }
 
 function labelChips(labels) {
@@ -725,7 +795,7 @@ async function renderItem(nodeId) {
       </div>
       ${actions}
     </div>
-    <div class="layout">
+    <div class="stack">
       <div class="stack">
         ${(data.loops || []).length ? `<article class="card"><h2>Circular trigger loops</h2>${loopList(data.loops, "")}</article>` : ""}
         <article class="card"><h2>Uses</h2>${linkRows(data.uses)}</article>
@@ -756,7 +826,17 @@ function groupingCard(node, data) {
   const suggestions = data.suggestions || [];
   if (node.kind !== "device" && node.kind !== "physical_device" && !physical && !suggestions.length) return "";
   const members = physical && physical.members
-    ? `<ul class="list">${physical.members.map((member) => `<li>${nodeLink(member)}${node.kind === "physical_device" ? ` <button type="button" class="tool unlink-member" data-device="${esc(member.node_id)}">Remove</button>` : ""}</li>`).join("")}</ul>`
+    ? alignedTable([
+        { label: "Name", className: "col-main" },
+        { label: "Kind", className: "col-kind col-fit" },
+        { label: "Status", className: "col-status col-fit" },
+        { label: "", className: "col-fit" },
+      ], physical.members.map((member) => `<tr>
+        <td class="col-main">${nodeLink(member, { hideKind: true, hideState: true })}</td>
+        <td class="col-kind col-fit">${chip(member.kind)}</td>
+        <td class="col-status col-fit">${stateBadge(member.state_summary)}</td>
+        <td class="col-fit">${node.kind === "physical_device" ? `<button type="button" class="tool unlink-member" data-device="${esc(member.node_id)}">Remove</button>` : ""}</td>
+      </tr>`), "This HA device is not grouped yet.")
     : `<p class="empty">This HA device is not grouped yet.</p>`;
   const suggestionRows = suggestions.length
     ? suggestions.map((item) => suggestionHtml(item)).join("")
@@ -787,10 +867,21 @@ function groupingCard(node, data) {
 }
 
 function suggestionHtml(item) {
-  const devices = (item.devices || []).filter(Boolean).map((device) => nodeLink(device)).join(" ");
+  const devices = (item.devices || []).filter(Boolean);
+  const deviceTable = devices.length
+    ? alignedTable([
+        { label: "Name", className: "col-main" },
+        { label: "Kind", className: "col-kind col-fit" },
+        { label: "Status", className: "col-status col-fit" },
+      ], devices.map((device) => `<tr>
+        <td class="col-main">${nodeLink(device, { hideKind: true, hideState: true })}</td>
+        <td class="col-kind col-fit">${chip(device.kind)}</td>
+        <td class="col-status col-fit">${stateBadge(device.state_summary)}</td>
+      </tr>`), "")
+    : "";
   return `<div class="suggestion">
     <p>Suggested grouping by ${esc(item.reason)} <span class="mono">${esc(item.identifier)}</span></p>
-    <p>${devices}</p>
+    ${deviceTable}
     <p class="row-actions">
       <button type="button" class="tool accent accept-suggestion" data-id="${esc(item.suggestion_id)}">Accept</button>
       <button type="button" class="tool dismiss-suggestion" data-id="${esc(item.suggestion_id)}">Dismiss</button>
@@ -935,26 +1026,46 @@ function openEditor(node, manual) {
 
 function impactTable(rows) {
   if (!rows.length) return `<p class="empty">None.</p>`;
-  return `<div class="table-wrap"><table>
-    <thead><tr><th>Item</th><th>How</th><th></th></tr></thead>
-    <tbody>${rows.map((row) => `<tr>
-      <td>${nodeLink(row.node)}</td>
-      <td>${esc(row.rel_label || "")}</td>
-      <td>${confidenceBadge(row)} ${row.detail ? `<span class="mono meta">${esc(row.detail)}</span>` : ""}</td>
-    </tr>`).join("")}</tbody>
-  </table></div>`;
+  const html = rows.map((row) => {
+    const node = row.node || {};
+    const extra = [
+      confidenceBadge(row),
+      row.detail ? `<span class="mono meta">${esc(row.detail)}</span>` : "",
+    ].filter(Boolean).join(" ");
+    return `<tr>
+      <td class="col-main">${nodeLink(node, { hideKind: true, hideState: true })}${extra ? ` ${extra}` : ""}</td>
+      <td class="col-fit">${esc(row.rel_label || "")}</td>
+      <td class="col-kind col-fit">${chip(node.kind)}</td>
+      <td class="col-status col-fit">${stateBadge(node.state_summary)}</td>
+    </tr>`;
+  });
+  return alignedTable([
+    { label: "Name", className: "col-main" },
+    { label: "How", className: "col-fit" },
+    { label: "Kind", className: "col-kind col-fit" },
+    { label: "Status", className: "col-status col-fit" },
+  ], html, "None.");
 }
 
 function linkTable(rows) {
   if (!rows.length) return `<p class="empty">None.</p>`;
-  return `<div class="table-wrap"><table>
-    <thead><tr><th>Page</th><th>Hops</th><th>Path</th></tr></thead>
-    <tbody>${rows.map((row) => `<tr>
-      <td>${nodeLink(row.node)}</td>
-      <td>${esc(String(row.depth || ""))}</td>
+  const html = rows.map((row) => {
+    const node = row.node || {};
+    return `<tr>
+      <td class="col-main">${nodeLink(node, { hideKind: true, hideState: true })}</td>
+      <td class="col-kind col-fit">${chip(node.kind)}</td>
+      <td class="col-status col-fit">${stateBadge(node.state_summary)}</td>
+      <td class="col-fit">${esc(String(row.depth || ""))}</td>
       <td>${esc(row.detail || "")}</td>
-    </tr>`).join("")}</tbody>
-  </table></div>`;
+    </tr>`;
+  });
+  return alignedTable([
+    { label: "Page", className: "col-main" },
+    { label: "Kind", className: "col-kind col-fit" },
+    { label: "Status", className: "col-status col-fit" },
+    { label: "Hops", className: "col-fit" },
+    { label: "Path", className: "col-context" },
+  ], html, "None.");
 }
 
 async function renderImpact(nodeId) {
@@ -1009,26 +1120,56 @@ async function renderInvolved(nodeId) {
   `);
 }
 
+function changeItemCell(row) {
+  const bits = [];
+  if (row.node_id) {
+    bits.push(`<a href="${itemHref(row.node_id)}">${esc(row.node_name || row.node_id)}</a>`);
+  }
+  if (row.device_name && row.device_name !== row.node_name) {
+    bits.push(row.device_id
+      ? `<a class="meta" href="${itemHref(row.device_id)}">${esc(row.device_name)}</a>`
+      : `<span class="meta">${esc(row.device_name)}</span>`);
+  }
+  if (row.integration) bits.push(`<span class="meta">${esc(row.integration)}</span>`);
+  if (row.entity_id) bits.push(`<span class="mono meta">${esc(row.entity_id)}</span>`);
+  if (row.node_kind === "device" && row.manufacturer_model) {
+    bits.push(`<span class="meta">${esc(row.manufacturer_model)}</span>`);
+  }
+  return bits.join(" ") || `<span class="meta">${esc(row.summary || "")}</span>`;
+}
+
+function changeTable(rows, empty) {
+  const html = (rows || []).map((row) => `<tr>
+      <td class="col-kind col-fit">${chip(row.node_kind)}</td>
+      <td class="col-main">${changeItemCell(row)}</td>
+      <td class="col-change">${esc(changeSummary(row.change_type, row))}</td>
+    </tr>`);
+  return alignedTable([
+    { label: "Kind", className: "col-kind col-fit" },
+    { label: "Item", className: "col-main" },
+    { label: "Change", className: "col-change" },
+  ], html, empty, { className: "changes-table" });
+}
+
 async function renderChanges(params) {
   const since = params.get("since") || "";
   const data = await api(since ? `api/changes?since=${encodeURIComponent(since)}` : "api/changes");
+  const showTicks = inventoryPref("domino-changes-ticks", false);
+  const ticks = (data.changes || []).filter((row) => row.routine_tick);
+  const visible = showTicks ? (data.changes || []) : (data.changes || []).filter((row) => !row.routine_tick);
   const groups = {};
-  data.changes.forEach((row) => {
+  visible.forEach((row) => {
     groups[row.change_type] = groups[row.change_type] || [];
     groups[row.change_type].push(row);
   });
   const blocks = Object.keys(CHANGE_LABEL).filter((key) => groups[key]).map((key) => `
-    <section class="section">
+    <section class="section card">
       <h2>${esc(CHANGE_LABEL[key])} <span class="meta">${groups[key].length}</span></h2>
-      <ul class="list">${groups[key].map((row) => `<li>
-        ${row.node_id ? `<a href="${itemHref(row.node_id)}">${esc(row.node_name || row.node_id)}</a> ${chip(row.node_kind)}` : ""}
-        ${row.device_name && row.device_name !== row.node_name ? `<a class="meta" href="${itemHref(row.device_id)}">${esc(row.device_name)}</a>` : ""}
-        ${row.integration ? `<span class="meta">${esc(row.integration)}</span>` : ""}
-        ${row.entity_id ? `<span class="mono meta">${esc(row.entity_id)}</span>` : ""}
-        ${row.node_kind === "device" && row.manufacturer_model ? `<span class="meta">${esc(row.manufacturer_model)}</span>` : ""}
-        <span>${esc(changeSummary(key, row))}</span>
-      </li>`).join("")}</ul>
+      ${changeTable(groups[key], "None.")}
     </section>`).join("");
+  const hiddenNote = ticks.length
+    ? `<p class="meta">${esc(ticks.length)} live sensor value change${ticks.length === 1 ? "" : "s"} ${showTicks ? "shown" : "hidden"}.</p>`
+    : "";
   const taken = (data.snapshots || []).map((item) => when(item.taken_at)).join(", ");
   page("Changes", `
     <div class="page-head">
@@ -1041,19 +1182,28 @@ async function renderChanges(params) {
         <button type="submit" class="tool">Show</button>
       </form>
     </div>
-    ${blocks || `<p class="empty">No differences in this window. The first refresh is a baseline and does not list everything as new.</p>`}
+    <div class="toggle-row">
+      <label><input type="checkbox" id="changes-ticks"${showTicks ? " checked" : ""}> Show live sensor value changes</label>
+      ${hiddenNote}
+    </div>
+    ${blocks || `<p class="empty">${ticks.length && !showTicks ? "No structural changes in this window. Live sensor value changes are hidden." : "No differences in this window. The first refresh is a baseline and does not list everything as new."}</p>`}
   `, "changes");
   document.querySelector("#since-form").addEventListener("submit", (event) => {
     event.preventDefault();
     const value = document.querySelector("#since").value;
     go(value ? `#/changes?since=${encodeURIComponent(value)}` : "#/changes");
   });
+  document.querySelector("#changes-ticks").addEventListener("change", (event) => {
+    setInventoryPref("domino-changes-ticks", event.target.checked);
+    renderChanges(params);
+  });
 }
 
 function changeSummary(kind, row) {
   const summary = row.summary || "";
-  if (kind === "added" && / appeared$/.test(summary)) return "";
-  if (kind === "removed" && / disappeared$/.test(summary)) return "";
+  if (kind === "added" && / appeared$/.test(summary)) return "Appeared";
+  if (kind === "added" && / came back$/.test(summary)) return "Came back";
+  if (kind === "removed" && / disappeared$/.test(summary)) return "Disappeared";
   return summary;
 }
 
@@ -1123,7 +1273,7 @@ async function renderInventory() {
       ${opts.hideArea ? "" : `<td>${esc(device.area)}</td>`}
       <td>${esc(device.labels)}</td>
       <td>${esc(manufacturerModel(device))}</td>
-      <td>${device.warranty_end ? `<span class="badge ${esc(device.warranty_state)}">${esc(device.warranty_end)}</span>` : ""}</td>
+      <td class="col-fit">${device.warranty_end ? `<span class="badge ${esc(device.warranty_state)}">${esc(device.warranty_end)}</span>` : ""}</td>
       <td>${esc(device.store)}</td>
       <td class="mono">${esc(device.ip_address)}</td>
       <td class="mono">${esc(device.serial_number)}</td>
@@ -1134,7 +1284,7 @@ async function renderInventory() {
     const areaHead = opts.hideArea ? "" : "<th>Area</th>";
     return items.length
       ? `<div class="table-wrap card"><table>
-        <thead><tr><th>Device</th>${areaHead}<th>Labels</th><th>Model</th><th>Warranty</th><th>Store</th><th>IP</th><th>Serial</th></tr></thead>
+        <thead><tr><th>Device</th>${areaHead}<th>Labels</th><th>Model</th><th class="col-fit">Warranty</th><th>Store</th><th>IP</th><th>Serial</th></tr></thead>
         <tbody>${items.map((device) => rowHtml(device, opts)).join("")}</tbody>
       </table></div>`
       : `<p class="empty">${esc(empty)}</p>`;
@@ -1246,13 +1396,17 @@ async function renderPhysical() {
     ? (data.suggestions || []).map((item) => suggestionHtml(item)).join("")
     : `<p class="empty">No pending grouping suggestions.</p>`;
   const groups = (data.groups || []).length
-    ? `<ul class="list">${data.groups.map((group) => `
-        <li>
-          <a href="${itemHref(group.physical_id)}">${esc(group.name)}</a>
-          ${chip("physical_device")}
-          <span class="meta">${esc(group.member_count)} HA device records</span>
-          ${(group.members || []).map((member) => `<a href="${itemHref(member.node_id)}">${esc(member.name)}</a>`).join(" · ")}
-        </li>`).join("")}</ul>`
+    ? alignedTable([
+        { label: "Name", className: "col-main" },
+        { label: "Kind", className: "col-kind col-fit" },
+        { label: "Records", className: "col-fit" },
+        { label: "HA devices", className: "col-context" },
+      ], data.groups.map((group) => `<tr>
+        <td class="col-main"><a href="${itemHref(group.physical_id)}">${esc(group.name)}</a></td>
+        <td class="col-kind col-fit">${chip("physical_device")}</td>
+        <td class="col-fit">${esc(group.member_count)}</td>
+        <td class="col-context">${(group.members || []).map((member) => `<a href="${itemHref(member.node_id)}">${esc(member.name)}</a>`).join(" · ")}</td>
+      </tr>`), "No physical devices are grouped yet.")
     : `<p class="empty">No physical devices are grouped yet. Accept a suggestion, or link two HA device records.</p>`;
   page("Physical devices", `
     <div class="page-head">

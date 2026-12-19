@@ -14,7 +14,7 @@ After the app is started, it appears in the sidebar as **Domino**. Only administ
 
 ## Refresh
 
-The map refreshes on the cadence in Settings: daily, weekly, monthly, or only when you press **Refresh**. The first refresh is a baseline. Later refreshes list what appeared, disappeared, became unavailable, or changed. Snapshot retention defaults to 90 days and always keeps the latest snapshot.
+The map refreshes on the cadence in Settings: daily, weekly, monthly, or only when you press **Refresh**. The first refresh is a baseline. Later refreshes list what appeared, disappeared, became unavailable, or changed. What changed hides routine live sensor value ticks until you choose to show them. Snapshot retention defaults to 90 days and always keeps the latest snapshot.
 
 ## Loops
 
