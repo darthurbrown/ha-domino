@@ -42,6 +42,14 @@ Home Assistant's Related lookup follows the registry one step: the device, its e
 
 ![Everything involved in Goodnight: the script it calls, the scene, the lights, the Hue integration, and the dashboards those lights appear on.](docs/images/goodnight-involved.png)
 
+## What 1.1.3 adds
+
+Released 2026-12-19.
+
+- Aligned tables shrink status, type, and kind pills to their labels so the name column keeps the remaining width. Search results use Name, Context, Kind, and Status columns.
+- What changed uses those tables, and hides routine live sensor value ticks until you choose to show them.
+- The `mcp` integration is shown as MCP. Names that only differ by HTML entities are not listed as renames.
+
 ## What 1.1.2 adds
 
 Released 2026-12-19.
@@ -106,7 +114,7 @@ This is aimed at Home Assistant OS on a Raspberry Pi 5 (`aarch64`). The image is
 
 The Supervisor builds the image on the Pi. The first install takes several minutes.
 
-Domino 1.1.2 is published at [github.com/darthurbrown/ha-domino](https://github.com/darthurbrown/ha-domino).
+Domino 1.1.3 is published at [github.com/darthurbrown/ha-domino](https://github.com/darthurbrown/ha-domino).
 
 1. Settings → Apps → Install app. Open the menu (three dots) and choose **Repositories**.
 2. Add `https://github.com/darthurbrown/ha-domino`, then close the dialog. If the list is stale, use the menu to reload.

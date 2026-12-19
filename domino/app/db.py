@@ -12,6 +12,7 @@ import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from .display import decode_text, is_self_identical_rename, names_equivalent
 from .graph import Edge, Node
 
 USER_ATTR_LABELS = {
@@ -320,9 +321,9 @@ class Database:
                         ("unavailable", "node", node.node_id, f"{node.name} is unavailable")
                     )
                 elif changed_fields:
-                    changes.append(
-                        ("updated", "node", node.node_id, _update_summary(node.name, previous, node, changed_fields))
-                    )
+                    summary = _update_summary(node.name, previous, node, changed_fields)
+                    if not (changed_fields == ["name"] and is_self_identical_rename(summary)):
+                        changes.append(("updated", "node", node.node_id, summary))
 
             for node_id, previous in old_nodes.items():
                 if previous["kind"] == "physical_device":
@@ -426,7 +427,7 @@ def _decode_attrs(raw: str | None) -> dict:
 def _user_facing_changes(previous, node: Node) -> list[str]:
     """Fields a person would recognise. New Domino metadata keys are ignored."""
     changed: list[str] = []
-    if (previous["name"] or "") != (node.name or ""):
+    if not names_equivalent(previous["name"], node.name):
         changed.append("name")
     before_state = previous["state_summary"] or ""
     after_state = node.state_summary or ""
@@ -462,12 +463,14 @@ def _user_facing_changes(previous, node: Node) -> list[str]:
 def _update_summary(name: str, previous, node: Node, fields: list[str]) -> str:
     labels = ", ".join(fields)
     if fields == ["name"]:
-        return f"{previous['name']} is now called {node.name}"
+        before = decode_text(previous["name"])
+        after = decode_text(node.name)
+        return f"{before} is now called {after}"
     if fields == ["state"]:
         before = previous["state_summary"] or "unknown"
         after = node.state_summary or "unknown"
-        return f"{name}: state changed from {before} to {after}"
-    return f"{name}: {labels} changed"
+        return f"{decode_text(name)}: state changed from {before} to {after}"
+    return f"{decode_text(name)}: {labels} changed"
 
 
 def _edge_key(edge) -> tuple:

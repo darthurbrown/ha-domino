@@ -293,7 +293,7 @@ def test_print_report_renderer_keeps_checkbox_markup():
             ],
         },
         base="/",
-        version="1.1.2",
+        version="1.1.3",
     )
     assert 'class="box"' in html
     assert "Companion App" in html

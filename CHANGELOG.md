@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.3 - 2026-12-19
+
+- Status, type, kind, and other short pill columns shrink to the width of their labels, so the name column keeps the rest of the table and rows stay on one line. Search, Uses, Used by, Everything involved, What breaks, Physical, and warranty lists use the same aligned tables.
+- What changed uses the same aligned tables as Overview, Health, and Findings: a kind pill, the item with device and integration context, and the change. Live numeric sensor ticks are hidden by default, with a count and a toggle to show them.
+- The `mcp` integration is shown as MCP. A rename is not recorded when the old and new names are the same after HTML entities are decoded.
+
 ## 1.1.2 - 2026-12-19
 
 - The header search box is slimmer, and Overview, Health, Loops, Findings, Search, Physical, Changes, Inventory, and Settings stay on one row on a normal desktop. Refresh stays on the right on wide pages such as Inventory.

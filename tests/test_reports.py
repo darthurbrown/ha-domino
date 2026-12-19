@@ -229,7 +229,7 @@ def test_print_footer_markup_and_page_margin_boxes(demo_db):
     assert "size: landscape" in css
     assert "@page :first" in css
     assert "margin-top: 14mm" in css
-    assert version_label == "Domino v1.1.2"
+    assert version_label == "Domino v1.1.3"
     rejected = client.get("/print/footer.css", params={"generated": '"; } body { color: red'})
     assert rejected.status_code == 200
     assert "color: red" not in rejected.text
