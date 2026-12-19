@@ -14,6 +14,8 @@ What Domino adds:
 - A nightly diff of what changed.
 - Purchase and warranty notes, with CSV import and export.
 - Physical devices, so two HA records for the same hardware can share one blast radius and one purchase note.
+- Circular-trigger detection, so a loop across automations, scripts, scenes, entities and custom events is listed with its severity and guards.
+- Print / Save as PDF reports for impact, loops and device inventory, with Home Assistant timezone timestamps.
 - Share mode, so a map can be posted when asking for help. IP addresses, MAC addresses, BSSIDs and serial numbers are masked, including inside names and entity ids. Product codes such as `M2-b7060e` and `03A52B` are left as written.
 - It does not need Spook installed.
 
@@ -38,15 +40,15 @@ Home Assistant's Related lookup follows the registry one step: the device, its e
 
 ![Everything involved in Goodnight: the script it calls, the scene, the lights, the Hue integration, and the dashboards those lights appear on.](docs/images/goodnight-involved.png)
 
-## Unreleased 1.1 work
+## What 1.1.0 adds
 
-The version stays 1.0.0 until the rest of 1.1 lands.
+Released 2026-12-19.
 
-- Physical devices. When Home Assistant has two device records for the same hardware, Domino can group them. It suggests a group when the records share a MAC address or another hardware identifier from the device registry. What breaks then walks the combined blast radius, with the physical device at the top.
+- Physical devices. When Home Assistant has two device records for the same hardware, Domino can group them. It suggests a group when the records share a MAC address or another hardware identifier from the device registry. What breaks then walks the combined blast radius, with the physical device at the top. Impact maps and inventory then reflect the hardware on the wall.
 - Purchase and warranty notes sit on the physical device when records are grouped, so one piece of hardware has one record.
 - **Loops** finds circular trigger chains across automations, scripts, scenes, groups and custom events. A write that cannot fire the next trigger is not counted. Each loop shows the chain, severity, and guards such as mode, conditions, delays and disabled automations.
-- **Print / Save as PDF** opens a point-in-time impact report with the physical device at the top when there is one, parent names beside generic entities, tick boxes, and a notes box. The printable page is a document of its own, so it works inside Home Assistant Ingress.
-- Inventory and Physical devices open a printable device inventory, grouped by area, with physical hardware, standalone HA devices, and purchase notes. Print reports keep each item on one page and reprint a continuation header on later pages. Timestamps use the Home Assistant timezone.
+- **Print / Save as PDF** opens a point-in-time impact or loop report at `/print/impact`, `/print/loop` and `/print/loops`. The page is ink-friendly black on white, with the physical device at the top when there is one, parent names beside generic entities, tick boxes, a notes box, an Ingress `<base>`, and a three-part footer: date and time, `Domino v1.1.0`, and `Page X of Y`. The printable page is a document of its own, so it works inside Home Assistant Ingress.
+- Inventory and Physical devices open `/print/inventory`, grouped by area, with physical hardware, standalone HA devices, and purchase notes. Print reports keep each item on one page and reprint a continuation header on later pages, including an area name with "(continued)" when that table continues. Timestamps use the Home Assistant install timezone from `/api/config`.
 
 ## What 1.0.0 does
 
@@ -76,7 +78,7 @@ This is aimed at Home Assistant OS on a Raspberry Pi 5 (`aarch64`). The image is
 
 The Supervisor builds the image on the Pi. The first install takes several minutes.
 
-Domino 1.0 is published at [github.com/darthurbrown/ha-domino](https://github.com/darthurbrown/ha-domino).
+Domino 1.1.0 is published at [github.com/darthurbrown/ha-domino](https://github.com/darthurbrown/ha-domino).
 
 1. Settings → Apps → Install app. Open the menu (three dots) and choose **Repositories**.
 2. Add `https://github.com/darthurbrown/ha-domino`, then close the dialog. If the list is stale, use the menu to reload.

@@ -1,8 +1,6 @@
 # Changelog
 
-## Unreleased
-
-Domino 1.1 work in progress. The release version stays 1.0.0 until the remaining 1.1 features land.
+## 1.1.0 - 2026-12-19
 
 - Physical devices group one or more Home Assistant device records that are the same piece of hardware. Domino suggests a group when records share a MAC address or another hardware identifier already stored from the device registry. You can accept or dismiss a suggestion, link or unlink records, rename the physical device, and split a group back out.
 - Groupings, names and purchase notes survive a refresh. A missing HA device stays on the physical device as not in the latest refresh. A new record with the same hardware id is suggested for the existing group.
@@ -11,10 +9,10 @@ Domino 1.1 work in progress. The release version stays 1.0.0 until the remaining
 - Overview has a Physical devices tile. Search, Inventory and the Physical page list the groups and the HA records inside them.
 - What breaks and What changed show the parent device name beside an entity. The Since field and Show button on What changed no longer overlap at tablet widths.
 - Circular-trigger detection. Domino walks writes, script calls, scenes, groups and custom events, skips hops that cannot fire the next trigger (for example `turn_off` against `to: on`), and reports each cycle once with its chain, mode, conditions, delays and disabled status.
-- Print / Save as PDF. What breaks, item pages, loop pages and the loops overview open a point-in-time printable report. Each printed page has a footer with the generated time, Domino version and page number. A physical device is shown at the top when the target is that hardware or belongs to it, with grouped HA records and purchase notes. Parent device names sit beside generic entity names. Each affected row has a tick box, and the page ends with a notes box. The report is black on white, hides the app chrome, and is served as its own page so Home Assistant Ingress can print it or save it as a PDF.
+- Print / Save as PDF. What breaks, item pages, loop pages and the loops overview open a point-in-time printable report at `/print/impact`, `/print/loop` and `/print/loops`. Each printed page has a three-part footer: the generated date and time, `Domino v1.1.0`, and `Page X of Y`. A physical device is shown at the top when the target is that hardware or belongs to it, with grouped HA records and purchase notes. Parent device names sit beside generic entity names. Each affected row has a tick box, and the page ends with a notes box. The report is black on white, hides the app chrome, and is served as its own page with an Ingress `<base>` so Home Assistant can print it or save it as a PDF.
 - Printable device inventory. Inventory and Physical devices open `/print/inventory`, grouped by area, with physical hardware, grouped HA records, standalone devices, and purchase or warranty notes. When an area table continues onto the next page, that page repeats the area name with "(continued)".
 - Print reports keep device cards, checklist rows, chain rows and the notes box on one page, and later pages reprint a continuation header. Column headers repeat when a table spans pages.
-- Printout timestamps use the Home Assistant install timezone from `/api/config`. Only `time_zone` is stored. Location fields are not kept.
+- Printout timestamps use the Home Assistant install timezone from `/api/config`. Only `time_zone` is stored. Location fields are not kept. `tzdata` is installed so those zones resolve.
 
 ## 1.0.0
 

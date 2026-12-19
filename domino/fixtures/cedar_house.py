@@ -717,7 +717,7 @@ def _home(*, include_matter: bool, include_solar: bool, include_porch: bool, mot
                 "name": "Domino for Home Assistant",
                 "slug": "local_domino",
                 "state": "started",
-                "version": "1.0.0",
+                "version": "1.1.0",
                 "description": "This app.",
                 "repository": "local",
             },

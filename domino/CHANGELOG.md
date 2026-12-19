@@ -1,13 +1,13 @@
 # Changelog
 
-## Unreleased
+## 1.1.0 - 2026-12-19
 
 - Physical devices group HA device records that are the same hardware, with suggestions from MAC addresses and other registry identifiers, and with What breaks walking the combined blast radius.
 - Purchase and warranty notes sit on the physical device. The overview tile counts physical hardware.
-- Circular-trigger detection. Domino walks writes, script calls, scenes, groups and custom events, skips hops that cannot fire the next trigger (for example `turn_off` against `to: on`), and reports each cycle once with its chain, mode, conditions, delays and disabled status. The release version stays 1.0.0.
-- Print / Save as PDF impact and loop reports. A dedicated printable page lists the physical device first when there is one, the blast radius with tick boxes, parent names beside generic entities, and a notes box. Each printed page has a footer with the generated time, Domino version and page number. The page is black on white and works inside Ingress.
-- Printable device inventory at `/print/inventory`, grouped by area. Continuation pages reprint a running header, and items stay intact across page breaks. An area table that continues onto the next page repeats the area name with "(continued)".
-- Printout timestamps use the Home Assistant timezone. Discovery stores `time_zone` from `/api/config` and does not keep location fields.
+- Circular-trigger detection. Domino walks writes, script calls, scenes, groups and custom events, skips hops that cannot fire the next trigger (for example `turn_off` against `to: on`), and reports each cycle once with its chain, severity, mode, conditions, delays and disabled status.
+- Print / Save as PDF impact and loop reports at `/print/impact`, `/print/loop` and `/print/loops`. A dedicated printable page lists the physical device first when there is one, the blast radius with tick boxes, parent names beside generic entities, and a notes box. Each printed page has a three-part footer: the generated date and time, `Domino v1.1.0`, and `Page X of Y`. The page is black on white, uses an Ingress `<base>`, and works inside Ingress.
+- Printable device inventory at `/print/inventory`, grouped by area, with physical hardware, standalone HA devices and warranty details. Continuation pages reprint a running header, and items stay intact across page breaks. An area table that continues onto the next page repeats the area name with "(continued)".
+- Printout timestamps use the Home Assistant install timezone. Discovery stores `time_zone` from `/api/config` and does not keep location fields. `tzdata` is installed so those zones resolve.
 
 ## 1.0.0
 
