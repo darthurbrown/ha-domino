@@ -113,6 +113,12 @@ h3 { font-size: 1rem; margin: 0.8rem 0 0.35rem; }
 .facts dt { color: var(--muted); }
 .facts dd { margin: 0; }
 
+.inventory-summary {
+  border-bottom: 2px solid #111;
+  padding-bottom: 0.75rem;
+  margin-bottom: 1rem;
+}
+
 .inventory-summary .facts {
   grid-template-columns: 13.5rem 1fr;
 }

@@ -334,6 +334,9 @@ def test_print_inventory_page_lists_areas_and_hardware(demo_db):
     assert "Hall · Standalone HA devices (continued)" in html
     assert 'class="summary"' not in html
     assert "1 physical device and" not in html
+    css = client.get("/static/print.css").text
+    assert ".inventory-summary {" in css
+    assert "border-bottom: 2px solid #111" in css
     assert "Notes" in html
     assert 'class="notes-box"' in html
     assert "Generated" in html
