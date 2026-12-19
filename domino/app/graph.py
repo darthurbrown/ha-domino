@@ -11,6 +11,7 @@ import re
 from dataclasses import dataclass, field
 from urllib.parse import urlparse
 
+from .logic import extract_logic
 from .parser import extract_refs, is_entity_id
 from .privacy import scrub_stored
 
@@ -335,6 +336,7 @@ def _build_logic(raw, nodes, add_node, add_edge, warnings, service_names: set[st
             if not isinstance(config, dict):
                 warnings.append(f"No configuration was returned for {entity_id}.")
                 continue
+            node.attrs["logic"] = extract_logic(config, kind=node.kind)
             for ref in extract_refs(config, root_where=root_where, known_ids=known_ids):
                 _edge_from_ref(node_id, ref, None, nodes, add_node, add_edge, service_names)
 

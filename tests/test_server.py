@@ -79,3 +79,19 @@ def test_refresh_and_inventory_edit(demo_db):
         json={"node_id": "entity:light.kitchen_main", "notes": "nope"},
     )
     assert rejected.status_code == 404
+
+
+def test_loops_api_lists_cedar_house_cycles(demo_db):
+    client = TestClient(_app(demo_db))
+    report = client.get("/api/loops")
+    assert report.status_code == 200
+    body = report.json()
+    assert body["counts"]["total"] >= 3
+    first = body["loops"][0]
+    detail = client.get("/api/loop", params={"id": first["id"]})
+    assert detail.status_code == 200
+    assert detail.json()["chain"]
+    missing = client.get("/api/loop", params={"id": "loop:missing"})
+    assert missing.status_code == 404
+    page = client.get("/")
+    assert 'href="#/loops"' in page.text

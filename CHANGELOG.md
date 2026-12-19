@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Circular-trigger detection. Domino walks writes, script calls, scenes, groups and custom events, skips hops that cannot fire the next trigger (for example `turn_off` against `to: on`), and reports each cycle once with its chain, mode, conditions, delays and disabled status. The release version stays 1.0.0.
+
 ## 1.0.0
 
 Domino for Home Assistant. The sidebar title is Domino. The add-on slug is `domino`. The proposed public repository name is `ha-domino`. This draft is not published.

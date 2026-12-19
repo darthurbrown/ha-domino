@@ -37,6 +37,10 @@ Home Assistant's Related lookup follows the registry one step: the device, its e
 
 ![Everything involved in Goodnight: the script it calls, the scene, the lights, the Hue integration, and the dashboards those lights appear on.](docs/images/goodnight-involved.png)
 
+## Unreleased
+
+- **Loops** finds circular trigger chains across automations, scripts, scenes, groups and custom events. A write that cannot fire the next trigger is not counted. Each loop shows the chain, severity, and guards such as mode, conditions, delays and disabled automations. The app version stays 1.0.0.
+
 ## What 1.0.0 does
 
 - Discovers devices, entities, areas, floors, labels, integrations and config entries, automations, scripts, scenes, helpers, dashboards and, when the Supervisor allows it, installed apps.

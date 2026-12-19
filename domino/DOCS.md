@@ -2,7 +2,7 @@
 
 Domino shows you what falls over.
 
-It reads your Home Assistant and follows the chain from a device, script, or automation through the things that depend on it, including script calls and events other automations listen for. It also keeps an optional purchase and warranty note on each device, and a nightly list of what changed.
+It reads your Home Assistant and follows the chain from a device, script, or automation through the things that depend on it, including script calls and events other automations listen for. It also looks for circular trigger loops, keeps an optional purchase and warranty note on each device, and keeps a nightly list of what changed.
 
 It never calls a service, saves a configuration, or restarts anything. The Supervisor token, and a long-lived access token used in standalone mode, are not written to the database or to the log.
 
@@ -15,6 +15,10 @@ After the app is started, it appears in the sidebar as **Domino**. Only administ
 ## Refresh
 
 The map refreshes every night at the time in Settings, and whenever you press **Refresh**. The first refresh is a baseline. Later refreshes list what appeared, disappeared, became unavailable, or changed.
+
+## Loops
+
+**Loops** lists circular trigger chains: an automation writes an entity, calls a script, or fires an event that leads back to an automation already in the chain. A write that cannot satisfy the next trigger, such as turning a light off when the other automation waits for `on`, is not counted. Each loop shows the chain, the severity, and guards such as mode, conditions, delays and disabled automations.
 
 The time and share mode on the app configuration page are copied in the first time the database is created. After that, change them inside the app. They are stored with the map and survive a restart.
 
