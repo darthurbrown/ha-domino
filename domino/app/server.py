@@ -32,7 +32,7 @@ from .physical import (
     split_group,
     unlink_device,
 )
-from .print_html import render_missing, render_report
+from .print_html import footer_css, render_missing, render_report
 from .privacy import mask_text, mask_value
 from .queries import (
     changes,
@@ -231,6 +231,13 @@ def create_app(
     @app.get("/print/loops", response_class=HTMLResponse)
     def print_loops_route(request: Request):
         return _print_page(request, db, dev, mode, loops_report)
+
+    @app.get("/print/footer.css")
+    def print_footer_css_route(generated: str = ""):
+        stamp = generated.strip()[:80]
+        if stamp and not re.fullmatch(r"[0-9A-Za-z ,:+-]+", stamp):
+            stamp = ""
+        return Response(footer_css(stamp, __version__), media_type="text/css; charset=utf-8")
 
     @app.get("/api/changes")
     def changes_route(since: str | None = None):
@@ -534,10 +541,18 @@ def _print_page(request: Request, db: Database, dev: bool, mode: str, builder) -
     # against /print/ rather than the app root. Ingress still needs its prefix.
     base = _print_base(request)
     if result is None:
-        return HTMLResponse(render_missing("That report is not on the map.", base=base), status_code=404)
+        from .db import iso, utcnow
+
+        html = render_missing(
+            "That report is not on the map.",
+            base=base,
+            version=__version__,
+            generated_at=iso(utcnow()),
+        )
+        return HTMLResponse(html, status_code=404)
     presented = _present(result, privacy)
     demo_name = "Cedar House" if mode == "dev" else ""
-    html = render_report(presented, base=base, demo_name=demo_name, privacy=privacy)
+    html = render_report(presented, base=base, demo_name=demo_name, privacy=privacy, version=__version__)
     return HTMLResponse(html)
 
 

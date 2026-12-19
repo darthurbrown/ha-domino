@@ -148,6 +148,7 @@ h3 { font-size: 1rem; margin: 0.8rem 0 0.35rem; }
   border: 1px solid #111;
   padding: 0.4rem 0.6rem 0.2rem;
   min-height: 8rem;
+  margin-top: 0.45rem;
 }
 
 .notes-line {
@@ -156,6 +157,17 @@ h3 { font-size: 1rem; margin: 0.8rem 0 0.35rem; }
 }
 
 .empty { margin: 0.3rem 0; }
+
+.print-footer-source {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  border: 0;
+}
 
 @media print {
   html, body {
@@ -181,5 +193,32 @@ h3 { font-size: 1rem; margin: 0.8rem 0 0.35rem; }
 }
 
 @page {
-  margin: 14mm 12mm;
+  margin: 14mm 12mm 22mm 12mm;
+
+  @bottom-left {
+    content: "";
+    font-family: "Segoe UI", "Helvetica Neue", system-ui, sans-serif;
+    font-size: 8.5pt;
+    color: #444;
+    vertical-align: top;
+    padding-top: 3mm;
+  }
+
+  @bottom-center {
+    content: "";
+    font-family: "Segoe UI", "Helvetica Neue", system-ui, sans-serif;
+    font-size: 8.5pt;
+    color: #444;
+    vertical-align: top;
+    padding-top: 3mm;
+  }
+
+  @bottom-right {
+    content: "Page " counter(page) " of " counter(pages);
+    font-family: "Segoe UI", "Helvetica Neue", system-ui, sans-serif;
+    font-size: 8.5pt;
+    color: #444;
+    vertical-align: top;
+    padding-top: 3mm;
+  }
 }

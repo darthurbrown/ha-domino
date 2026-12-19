@@ -2,6 +2,7 @@
 
 from fastapi.testclient import TestClient
 
+from app import __version__
 from app.physical import physical_id_for
 from app.queries import loops
 from app.reports import display_name, impact_report, loop_report, loops_report
@@ -148,6 +149,8 @@ def test_print_pages_are_ink_friendly_checklists(demo_db):
     assert "Print / Save as PDF" in html
     assert "☐" in html
     assert "Notes" in html
+    assert "Handwritten notes while you work" not in html
+    assert 'class="notes-box"' in html
     assert "Physical device" in html
     assert "Living room TV" in html
     assert "Battery · Living room TV" in html
@@ -180,6 +183,49 @@ def test_print_pages_are_ink_friendly_checklists(demo_db):
     js = client.get("/static/app.js")
     assert "Print / Save as PDF" in js.text
     assert "print/impact" in js.text
+
+
+def test_print_footer_markup_and_page_margin_boxes(demo_db):
+    client = TestClient(_app(demo_db))
+    with demo_db._lock:
+        physical_id = physical_id_for(demo_db._conn, "device:dev_tv_local")
+        loop_id = loops(demo_db._conn)["loops"][0]["id"]
+    pages = [
+        client.get("/print/impact", params={"id": physical_id}),
+        client.get("/print/impact", params={"id": "entity:automation.goodnight"}),
+        client.get("/print/loop", params={"id": loop_id}),
+        client.get("/print/loops"),
+        client.get("/print/impact", params={"id": "entity:missing"}),
+    ]
+    version_label = f"Domino v{__version__}"
+    for page in pages:
+        assert page.status_code in {200, 404}
+        html = page.text
+        assert 'class="print-footer-source"' in html
+        assert 'class="print-footer-generated"' in html
+        assert 'class="print-footer-version"' in html
+        assert version_label in html
+        assert "print/footer.css?generated=" in html
+        assert "onclick=" not in html
+        assert " style=" not in html
+        generated = html.split('class="print-footer-generated">', 1)[1].split("<", 1)[0]
+        assert generated
+        assert "UTC" in generated
+        footer = client.get("/print/footer.css", params={"generated": generated})
+        assert footer.status_code == 200
+        assert "text/css" in footer.headers["content-type"]
+        assert f'@bottom-left {{ content: "{generated}"; }}' in footer.text
+        assert f'@bottom-center {{ content: "{version_label}"; }}' in footer.text
+    css = client.get("/static/print.css").text
+    assert "@bottom-left" in css
+    assert "@bottom-center" in css
+    assert "@bottom-right" in css
+    assert 'content: "Page " counter(page) " of " counter(pages)' in css
+    assert "margin: 14mm 12mm 22mm 12mm" in css
+    assert version_label == "Domino v1.0.0"
+    rejected = client.get("/print/footer.css", params={"generated": '"; } body { color: red'})
+    assert rejected.status_code == 200
+    assert "color: red" not in rejected.text
 
 
 def test_print_pages_keep_the_ingress_prefix(demo_db):

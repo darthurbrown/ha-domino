@@ -8,14 +8,24 @@ window.print() inside the hash-routed app.
 from __future__ import annotations
 
 from html import escape
+from urllib.parse import quote
 
 from .reports import format_stamp
 
 
-def render_report(report: dict, *, base: str, demo_name: str = "", privacy: bool = False) -> str:
+def render_report(
+    report: dict,
+    *,
+    base: str,
+    demo_name: str = "",
+    privacy: bool = False,
+    version: str = "",
+) -> str:
     title = report.get("heading") or report.get("title") or "Domino report"
     back = report.get("back_hash") or "#/"
+    generated = format_stamp(report.get("generated_at") or "")
     body = [
+        _footer_source(generated, version),
         _toolbar(back),
         '<article class="report">',
         _header(report, demo_name=demo_name, privacy=privacy),
@@ -28,20 +38,53 @@ def render_report(report: dict, *, base: str, demo_name: str = "", privacy: bool
         _notes(),
         "</article>",
     ]
-    return _document(title, base, "\n".join(part for part in body if part))
+    return _document(title, base, "\n".join(part for part in body if part), generated=generated)
 
 
-def render_missing(message: str, *, base: str) -> str:
+def render_missing(message: str, *, base: str, version: str = "", generated_at: str = "") -> str:
+    generated = format_stamp(generated_at)
     body = (
-        _toolbar("#/")
+        _footer_source(generated, version)
+        + _toolbar("#/")
         + '<article class="report"><header class="report-header">'
         + '<p class="brand">Domino</p><h1>Report not found</h1>'
         + f"<p>{escape(message)}</p></header></article>"
     )
-    return _document("Report not found · Domino", base, body)
+    return _document("Report not found · Domino", base, body, generated=generated)
 
 
-def _document(title: str, base: str, body: str) -> str:
+def _footer_source(generated: str, version: str) -> str:
+    version_label = f"Domino v{version}" if version else "Domino"
+    return (
+        '  <div class="print-footer-source" aria-hidden="true">'
+        f'<span class="print-footer-generated">{escape(generated)}</span>'
+        f'<span class="print-footer-version">{escape(version_label)}</span>'
+        "</div>\n"
+    )
+
+
+def footer_css(generated: str, version: str) -> str:
+    """Fill the left and centre @page margin boxes for this report."""
+    version_label = f"Domino v{version}" if version else "Domino"
+    return (
+        "@page {\n"
+        f"  @bottom-left {{ content: {_css_string(generated)}; }}\n"
+        f"  @bottom-center {{ content: {_css_string(version_label)}; }}\n"
+        "}\n"
+    )
+
+
+def footer_css_href(generated: str) -> str:
+    return "print/footer.css?generated=" + quote(generated, safe="")
+
+
+def _css_string(value: str) -> str:
+    cleaned = (value or "").replace("\\", "\\\\").replace('"', '\\"').replace("\n", " ").replace("\r", "")
+    return f'"{cleaned}"'
+
+
+def _document(title: str, base: str, body: str, *, generated: str = "") -> str:
+    footer_href = escape(footer_css_href(generated), quote=True)
     return f"""<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -50,6 +93,7 @@ def _document(title: str, base: str, body: str) -> str:
   <title>{escape(title)} · Domino</title>
   <base href="{escape(base, quote=True)}">
   <link rel="stylesheet" href="static/print.css">
+  <link rel="stylesheet" href="{footer_href}">
 </head>
 <body class="print-report">
 {body}
@@ -231,7 +275,6 @@ def _notes() -> str:
     lines = "".join('<div class="notes-line"></div>' for _ in range(6))
     return f"""    <section class="block notes">
       <h2>Notes</h2>
-      <p class="lede">Handwritten notes while you work.</p>
       <div class="notes-box">{lines}</div>
     </section>
 """
