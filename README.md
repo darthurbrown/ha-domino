@@ -42,6 +42,15 @@ Home Assistant's Related lookup follows the registry one step: the device, its e
 
 ![Everything involved in Goodnight: the script it calls, the scene, the lights, the Hue integration, and the dashboards those lights appear on.](docs/images/goodnight-involved.png)
 
+## What 1.1.2 adds
+
+Released 2026-12-19.
+
+- The header search box is slimmer, the section links stay on one desktop row, and Refresh stays visible on wide pages.
+- Overview, Health, Findings, Loops, and unused lists use aligned tables with the status or type pill on the left.
+- Search and Inventory hide disabled devices by default. Inventory can group by area, lists HomeKit Bridge records as services and software, and can dismiss records that are no longer in Home Assistant.
+- Printed inventory headings include a device count. Names decode HTML entities, and lowercase integration slugs are shown with a readable title.
+
 ## What 1.1.1 adds
 
 Released 2026-12-19.
@@ -97,7 +106,7 @@ This is aimed at Home Assistant OS on a Raspberry Pi 5 (`aarch64`). The image is
 
 The Supervisor builds the image on the Pi. The first install takes several minutes.
 
-Domino 1.1.1 is published at [github.com/darthurbrown/ha-domino](https://github.com/darthurbrown/ha-domino).
+Domino 1.1.2 is published at [github.com/darthurbrown/ha-domino](https://github.com/darthurbrown/ha-domino).
 
 1. Settings → Apps → Install app. Open the menu (three dots) and choose **Repositories**.
 2. Add `https://github.com/darthurbrown/ha-domino`, then close the dialog. If the list is stale, use the menu to reload.

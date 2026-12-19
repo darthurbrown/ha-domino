@@ -1,4 +1,4 @@
-"""A database written by local_ha_system_map 0.1.0 opens under Domino 1.1.1."""
+"""A database written by local_ha_system_map 0.1.0 opens under Domino 1.1.2."""
 
 import sqlite3
 

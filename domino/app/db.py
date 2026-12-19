@@ -78,6 +78,10 @@ CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS dismissed_inventory (
+    node_id TEXT PRIMARY KEY,
+    dismissed_at TEXT NOT NULL
+);
 CREATE INDEX IF NOT EXISTS idx_nodes_kind ON nodes(kind);
 CREATE INDEX IF NOT EXISTS idx_edges_src ON edges(src);
 CREATE INDEX IF NOT EXISTS idx_edges_dst ON edges(dst);
@@ -305,6 +309,8 @@ class Database:
                         node.node_id,
                     ),
                 )
+                if came_back:
+                    self._conn.execute("DELETE FROM dismissed_inventory WHERE node_id = ?", (node.node_id,))
                 if not record_changes:
                     continue
                 if came_back:

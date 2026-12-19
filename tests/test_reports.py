@@ -229,7 +229,7 @@ def test_print_footer_markup_and_page_margin_boxes(demo_db):
     assert "size: landscape" in css
     assert "@page :first" in css
     assert "margin-top: 14mm" in css
-    assert version_label == "Domino v1.1.1"
+    assert version_label == "Domino v1.1.2"
     rejected = client.get("/print/footer.css", params={"generated": '"; } body { color: red'})
     assert rejected.status_code == 200
     assert "color: red" not in rejected.text
@@ -333,12 +333,12 @@ def test_print_inventory_page_lists_areas_and_hardware(demo_db):
     assert "Jordan" in html and "phone" in html
     assert "Unassigned" in html
     assert "Living room" in html
-    assert "Standalone HA devices" in html
-    assert html.count("Standalone HA devices") >= 1
+    assert "Living room · Standalone HA devices" in html
     assert "<thead>" in html
     assert "area-continued-head" in html
-    assert "Garage · Standalone HA devices" in html
-    assert "Hall · Standalone HA devices" in html
+    assert "Garage · Standalone HA devices" not in html
+    assert "Hall · Standalone HA devices" not in html
+    assert "Garage · " in html and " device" in html
     assert "Standalone HA devices (continued)" not in html
     assert "Companion App" in html
     assert "Services and software" in html

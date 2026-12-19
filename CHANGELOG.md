@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.1.2 - 2026-12-19
+
+- The header search box is slimmer, and Overview, Health, Loops, Findings, Search, Physical, Changes, Inventory, and Settings stay on one row on a normal desktop. Refresh stays on the right on wide pages such as Inventory.
+- Overview, Health, Findings, Loops, Ignored discoveries, Expected offline, and Nothing points at these use aligned tables. The status or type pill sits in the first column. Circular trigger loops use Status, Loop, and Steps. ISO timestamps in unused rows are shown in local time.
+- Search no longer repeats the integration name on a result row. Disabled devices stay hidden until you choose to include them.
+- Inventory hides disabled devices by default, can group by area, and lists HomeKit Bridge records under Services and software. Retired records that are not in the latest refresh can be dismissed.
+- Printed inventory headings read `Kitchen · 3 devices`. Area titles stay with the table that follows, and column headers repeat after a page break.
+- Device and entity names decode HTML entities. Lowercase integration slugs such as `smartthings` are shown as SmartThings.
+
 ## 1.1.1 - 2026-12-19
 
 - Printable reports default to landscape. Inventory continuation headers no longer say "(continued)" on the first fragment of a table, and area or section headings stay with the rows that follow them. Tick boxes stay to the left of multi-line loop titles.

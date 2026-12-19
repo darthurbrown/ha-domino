@@ -36,13 +36,13 @@ On What breaks, an item page, a loop, or the loops list, **Print / Save as PDF**
 
 If printing does not open inside the Home Assistant Companion App, open Domino in a regular browser (Safari, Chrome, or Firefox) to print or save as PDF.
 
-Inventory and Physical devices also open **Print / Save as PDF**. That report lists physical hardware and standalone HA devices by area, with manufacturer, model, integrations and purchase notes. Child devices sit under the parent they connect through. Services and software, and records that are not in the latest refresh, are listed separately. Unassigned devices are last. Each printed page has the generated time, Domino version and page number. Later pages reprint a continuation header. If an area table continues onto the next page, that page repeats the area name with the column headers. Device cards, table rows and the notes box stay on one page.
+Inventory and Physical devices also open **Print / Save as PDF**. That report lists physical hardware and standalone HA devices by area, with manufacturer, model, integrations and purchase notes. Area headings read `Kitchen · 3 devices`. Child devices sit under the parent they connect through. Services and software, including HomeKit Bridge records, and records that are not in the latest refresh, are listed separately. Unassigned devices are last. Each printed page has the generated time, Domino version and page number. Later pages reprint a continuation header. If an area table continues onto the next page, that page repeats the area name with the column headers. Device cards, table rows and the notes box stay on one page.
 
 Printout times use the Home Assistant timezone. Domino reads `time_zone` from `/api/config` during refresh and stores only that value.
 
 ## Purchase and warranty
 
-On a device page, a physical device page, or on Inventory, you can record a purchase date, store, order number, price, warranty end and notes. Discovery never overwrites them. When HA records are grouped, the notes live on the physical device. Warranties that end within six months are highlighted, and expired ones are marked. Export and import those columns as CSV. A column you leave out of an import is kept. A blank cell clears that field.
+Inventory can group the live list by area, hide disabled devices until you ask to see them, and dismiss records that are no longer in Home Assistant. On a device page, a physical device page, or on Inventory, you can record a purchase date, store, order number, price, warranty end and notes. Discovery never overwrites them. When HA records are grouped, the notes live on the physical device. Warranties that end within six months are highlighted, and expired ones are marked. Export and import those columns as CSV. A column you leave out of an import is kept. A blank cell clears that field.
 
 ## Upgrading from HA System Map 0.1.0
 

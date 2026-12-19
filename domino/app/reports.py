@@ -12,10 +12,30 @@ from datetime import datetime, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .db import iso, utcnow
-from .display import manufacturer_model
-from .physical import PHYSICAL_KIND, group_detail, inventory_target, members_of, parent_device, physical_id_for
+from .display import (
+    decode_text,
+    format_integration_name,
+    manufacturer_model,
+    present_name,
+)
+from .physical import (
+    PHYSICAL_KIND,
+    group_detail,
+    inventory_target,
+    members_of,
+    parent_device,
+    physical_id_for,
+)
 from .privacy import warranty_state
-from .queries import impact, inventory, involved, loop_detail, loops, nest_inventory, node_detail
+from .queries import (
+    impact,
+    inventory,
+    involved,
+    loop_detail,
+    loops,
+    nest_inventory,
+    node_detail,
+)
 
 KIND_LABEL = {
     "device": "Device",
@@ -294,6 +314,8 @@ def inventory_report(conn: sqlite3.Connection, *, generated_at: str | None = Non
     hardware_items = []
     for row in rows:
         item = _inventory_item(conn, row)
+        if item.get("disabled") and item.get("present", True):
+            continue
         if not item.get("present", True):
             stale.append(item)
             stale_count += 1
@@ -420,9 +442,9 @@ def _inventory_item(conn: sqlite3.Connection, row: dict) -> dict:
             members.append(
                 {
                     "node_id": member_id,
-                    "name": member["name"] or member_id,
-                    "manufacturer": attrs.get("manufacturer") or "",
-                    "model": attrs.get("model") or "",
+                    "name": present_name(member["kind"], member["name"] or member_id, member["domain"]),
+                    "manufacturer": decode_text(attrs.get("manufacturer") or ""),
+                    "model": decode_text(attrs.get("model") or ""),
                     "integration": integration,
                     "present": bool(member["present"]),
                     "state": member["state_summary"] or "",
@@ -451,10 +473,13 @@ def _device_integrations(conn: sqlite3.Connection, device_id: str) -> str:
         ).fetchone()
         if integ:
             row = conn.execute("SELECT name, domain FROM nodes WHERE node_id = ?", (integ["dst"],)).fetchone()
-            name = (row["name"] or row["domain"] or integ["dst"]) if row else integ["dst"]
+            name = format_integration_name(
+                (row["name"] or row["domain"] or integ["dst"]) if row else integ["dst"],
+                row["domain"] if row else "",
+            )
         else:
             row = conn.execute("SELECT name, domain FROM nodes WHERE node_id = ?", (entry_id,)).fetchone()
-            name = (row["name"] or row["domain"] or entry_id) if row else entry_id
+            name = decode_text((row["name"] or row["domain"] or entry_id) if row else entry_id)
         if name and name not in names:
             names.append(name)
     return ", ".join(names)
@@ -511,7 +536,7 @@ def _continuation_subject(physical: dict | None, target: dict | None) -> str:
 def display_name(node: dict | None) -> str:
     if not node:
         return ""
-    name = node.get("name") or node.get("node_id") or ""
+    name = present_name(node.get("kind"), node.get("name") or node.get("node_id") or "", node.get("domain"))
     parent = _parent_label(node)
     if parent and parent != name:
         return f"{name} · {parent}"
@@ -624,7 +649,7 @@ def _target_block(conn: sqlite3.Connection, node: dict) -> dict:
             full = {
                 "node_id": row["node_id"],
                 "kind": row["kind"],
-                "name": row["name"] or row["node_id"],
+                "name": present_name(row["kind"], row["name"] or row["node_id"], row["domain"]),
                 "domain": row["domain"],
                 "platform": row["platform"],
                 "state_summary": row["state_summary"],
@@ -905,7 +930,7 @@ def _area_name(conn: sqlite3.Connection, area_id: str | None) -> str:
     if not area_id:
         return ""
     row = conn.execute("SELECT name FROM nodes WHERE node_id = ?", (f"area:{area_id}",)).fetchone()
-    return row["name"] if row else ""
+    return decode_text(row["name"]) if row else ""
 
 
 def format_stamp(iso_value: str, tz_name: str | None = None) -> str:
