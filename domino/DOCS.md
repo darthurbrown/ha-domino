@@ -30,6 +30,10 @@ IP addresses, MAC addresses and serial numbers are shown by default. Turn on **S
 
 A physical device is one piece of hardware. Home Assistant sometimes stores that hardware as more than one device record, for example a television on a local integration and again through HomeKit. Domino suggests a group when those records share a MAC address or another hardware identifier from the device registry. Open **Physical** to accept or dismiss a suggestion, or link records yourself. What breaks on the physical device, or on one of its HA records, shows the combined blast radius.
 
+## Print / Save as PDF
+
+On What breaks, an item page, a loop, or the loops list, **Print / Save as PDF** opens a point-in-time report. The header has the generated time and the map snapshot time. If the target is a physical device, or belongs to one, that hardware is at the top with its area, manufacturer, model, grouped HA records and purchase notes. Affected rows have a tick box so you can cross them off on paper. Generic names such as Battery keep the parent device beside them. A notes box is at the bottom. The printable page is black on white and does not include the sidebar, search or action buttons. It is a page of its own, so printing works inside the Home Assistant Ingress frame. Use the browser dialog to print or to save as PDF.
+
 ## Purchase and warranty
 
 On a device page, a physical device page, or on Inventory, you can record a purchase date, store, order number, price, warranty end and notes. Discovery never overwrites them. When HA records are grouped, the notes live on the physical device. Warranties that end within six months are highlighted, and expired ones are marked. Export and import those columns as CSV. A column you leave out of an import is kept. A blank cell clears that field.

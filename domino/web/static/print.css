@@ -1,0 +1,224 @@
+:root {
+  color-scheme: light;
+  --ink: #111;
+  --muted: #333;
+  --line: #bbb;
+  --paper: #fff;
+  --sans: "Segoe UI", "Helvetica Neue", system-ui, sans-serif;
+  --serif: "Iowan Old Style", Palatino, "Palatino Linotype", Georgia, serif;
+}
+
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--sans);
+  font-size: 12pt;
+  line-height: 1.4;
+}
+
+.print-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem 1rem;
+  align-items: center;
+  padding: 0.75rem 1rem;
+  border-bottom: 1px solid var(--line);
+  background: #f7f7f7;
+}
+
+.print-toolbar a,
+.print-toolbar button {
+  color: var(--ink);
+  font: inherit;
+}
+
+.print-toolbar button {
+  border: 1px solid #111;
+  background: #fff;
+  padding: 0.35rem 0.75rem;
+  cursor: pointer;
+}
+
+.toolbar-note {
+  flex: 1 1 16rem;
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+
+.report {
+  max-width: 52rem;
+  margin: 0 auto;
+  padding: 1.25rem 1.1rem 2rem;
+}
+
+.report-header {
+  border-bottom: 2px solid #111;
+  padding-bottom: 0.75rem;
+  margin-bottom: 1rem;
+}
+
+.brand {
+  font-family: var(--serif);
+  font-size: 1.35rem;
+  margin: 0;
+  letter-spacing: -0.02em;
+}
+
+.kicker, .stamp, .hint, .lede, .item-meta, .count, .empty {
+  color: var(--muted);
+}
+
+.kicker, .stamp, .hint, .lede {
+  margin: 0.25rem 0 0;
+  font-size: 0.92rem;
+}
+
+h1, h2, h3 {
+  font-family: var(--serif);
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  margin: 0;
+}
+
+h1 { font-size: 1.55rem; margin-top: 0.2rem; }
+h2 { font-size: 1.15rem; margin-bottom: 0.45rem; }
+h3 { font-size: 1rem; margin: 0.8rem 0 0.35rem; }
+
+.target-line, .physical-name, .severity, .summary {
+  margin: 0.35rem 0 0;
+}
+
+.physical-name { font-size: 1.15rem; font-weight: 650; }
+.summary {
+  border-left: 3px solid #111;
+  padding: 0.45rem 0.7rem;
+  margin: 0 0 1rem;
+}
+
+.block {
+  margin: 0 0 1.1rem;
+}
+
+.facts {
+  display: grid;
+  grid-template-columns: 9.5rem 1fr;
+  gap: 0.15rem 0.75rem;
+  margin: 0.5rem 0 0;
+}
+
+.facts dt { color: var(--muted); }
+.facts dd { margin: 0; }
+
+.checklist {
+  list-style: none;
+  margin: 0.35rem 0 0;
+  padding: 0;
+}
+
+.check-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.15rem 0.45rem;
+  align-items: baseline;
+  padding: 0.28rem 0;
+  border-top: 1px solid var(--line);
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+
+.check-row:first-child { border-top: 0; }
+
+.box {
+  flex: 0 0 1.2rem;
+  font-size: 1.05rem;
+  line-height: 1.2;
+}
+
+.item-name { font-weight: 600; }
+.item-meta {
+  flex: 1 1 12rem;
+  font-size: 0.85rem;
+}
+
+.notes-box {
+  border: 1px solid #111;
+  padding: 0.4rem 0.6rem 0.2rem;
+  min-height: 8rem;
+  margin-top: 0.45rem;
+}
+
+.notes-line {
+  border-bottom: 1px solid #999;
+  height: 1.35rem;
+}
+
+.empty { margin: 0.3rem 0; }
+
+.print-footer-source {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  border: 0;
+}
+
+@media print {
+  html, body {
+    background: #fff !important;
+    color: #000 !important;
+  }
+
+  .print-toolbar { display: none !important; }
+
+  .report {
+    max-width: none;
+    padding: 0;
+  }
+
+  a { color: #000; text-decoration: none; }
+
+  .check-row, .report-header, .notes, .physical-block, .facts {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  h2, h3 { break-after: avoid; page-break-after: avoid; }
+}
+
+@page {
+  margin: 14mm 12mm 22mm 12mm;
+
+  @bottom-left {
+    content: "";
+    font-family: "Segoe UI", "Helvetica Neue", system-ui, sans-serif;
+    font-size: 8.5pt;
+    color: #444;
+    vertical-align: top;
+    padding-top: 3mm;
+  }
+
+  @bottom-center {
+    content: "";
+    font-family: "Segoe UI", "Helvetica Neue", system-ui, sans-serif;
+    font-size: 8.5pt;
+    color: #444;
+    vertical-align: top;
+    padding-top: 3mm;
+  }
+
+  @bottom-right {
+    content: "Page " counter(page) " of " counter(pages);
+    font-family: "Segoe UI", "Helvetica Neue", system-ui, sans-serif;
+    font-size: 8.5pt;
+    color: #444;
+    vertical-align: top;
+    padding-top: 3mm;
+  }
+}

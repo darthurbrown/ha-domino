@@ -32,6 +32,7 @@ from .physical import (
     split_group,
     unlink_device,
 )
+from .print_html import footer_css, render_missing, render_report
 from .privacy import mask_text, mask_value
 from .queries import (
     changes,
@@ -49,6 +50,7 @@ from .queries import (
     resolve_node_id,
     search,
 )
+from .reports import impact_report, loop_report, loops_report
 
 log = logging.getLogger("domino")
 
@@ -198,6 +200,44 @@ def create_app(
             return JSONResponse({"error": "Not found"}, status_code=404)
         result["root"]["ha_path"] = ha_path(result["root"]["kind"], result["root"]["domain"], result["root"]["attrs"])
         return _present(result, privacy)
+
+    @app.get("/api/report/impact")
+    def report_impact_route(id: str):
+        privacy = _privacy(db)
+        result = _read(db, lambda conn: impact_report(conn, resolve_node_id(conn, id) if privacy else id))
+        if result is None:
+            return JSONResponse({"error": "Not found"}, status_code=404)
+        return _present(result, privacy)
+
+    @app.get("/api/report/loop")
+    def report_loop_route(id: str):
+        result = _read(db, lambda conn: loop_report(conn, id))
+        if result is None:
+            return JSONResponse({"error": "Not found"}, status_code=404)
+        return _present(result, _privacy(db))
+
+    @app.get("/api/report/loops")
+    def report_loops_route():
+        return _present(_read(db, loops_report), _privacy(db))
+
+    @app.get("/print/impact", response_class=HTMLResponse)
+    def print_impact_route(request: Request, id: str):
+        return _print_page(request, db, dev, mode, lambda conn: impact_report(conn, _resolve_print_id(conn, db, id)))
+
+    @app.get("/print/loop", response_class=HTMLResponse)
+    def print_loop_route(request: Request, id: str):
+        return _print_page(request, db, dev, mode, lambda conn: loop_report(conn, id))
+
+    @app.get("/print/loops", response_class=HTMLResponse)
+    def print_loops_route(request: Request):
+        return _print_page(request, db, dev, mode, loops_report)
+
+    @app.get("/print/footer.css")
+    def print_footer_css_route(generated: str = ""):
+        stamp = generated.strip()[:80]
+        if stamp and not re.fullmatch(r"[0-9A-Za-z ,:+-]+", stamp):
+            stamp = ""
+        return Response(footer_css(stamp, __version__), media_type="text/css; charset=utf-8")
 
     @app.get("/api/changes")
     def changes_route(since: str | None = None):
@@ -490,6 +530,32 @@ def _present(value, privacy: bool):
     return value
 
 
+def _resolve_print_id(conn, db: Database, node_id: str) -> str:
+    return resolve_node_id(conn, node_id) if _privacy(db) else node_id
+
+
+def _print_page(request: Request, db: Database, dev: bool, mode: str, builder) -> HTMLResponse:
+    privacy = _privacy(db)
+    result = _read(db, builder)
+    # Print pages live under /print/..., so a "./" base would resolve assets
+    # against /print/ rather than the app root. Ingress still needs its prefix.
+    base = _print_base(request)
+    if result is None:
+        from .db import iso, utcnow
+
+        html = render_missing(
+            "That report is not on the map.",
+            base=base,
+            version=__version__,
+            generated_at=iso(utcnow()),
+        )
+        return HTMLResponse(html, status_code=404)
+    presented = _present(result, privacy)
+    demo_name = "Cedar House" if mode == "dev" else ""
+    html = render_report(presented, base=base, demo_name=demo_name, privacy=privacy, version=__version__)
+    return HTMLResponse(html)
+
+
 def _base_href(request: Request) -> str:
     forwarded = request.headers.get("x-forwarded-prefix")
     ingress = request.headers.get("x-ingress-path")
@@ -500,6 +566,11 @@ def _base_href(request: Request) -> str:
     if not _PREFIX.fullmatch(raw):
         return "./"
     return raw.rstrip("/") + "/"
+
+
+def _print_base(request: Request) -> str:
+    base = _base_href(request)
+    return "/" if base == "./" else base
 
 
 async def _refresh(db: Database, refresher) -> dict:

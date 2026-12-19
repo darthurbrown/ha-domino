@@ -295,3 +295,43 @@ code, .mono { font-family: var(--mono); font-size: 0.86em; }
   .layout, .columns, .facts { grid-template-columns: 1fr; }
   .topbar { position: static; }
 }
+
+@media print {
+  :root, :root[data-theme="dark"] {
+    color-scheme: light;
+    --bg: #fff;
+    --bg-raised: #fff;
+    --ink: #000;
+    --muted: #222;
+    --line: #bbb;
+    --accent: #000;
+    --accent-ink: #fff;
+    --chip: #fff;
+    --soon: #000;
+    --soon-bg: #fff;
+    --bad: #000;
+    --bad-bg: #fff;
+    --ok: #000;
+    --ok-bg: #fff;
+    --shadow: none;
+  }
+
+  html, body {
+    background: #fff !important;
+    color: #000 !important;
+  }
+
+  .topbar, .search, .nav, .tools, .status-line, .banner, .footer, .row-actions, dialog {
+    display: none !important;
+  }
+
+  .main { padding: 0; max-width: none; }
+  a { color: #000; text-decoration: none; }
+  .card, .callout, .stat, details.fold {
+    background: #fff;
+    box-shadow: none;
+    border-color: #bbb;
+  }
+  .chip, .badge { background: #fff; color: #000; border: 1px solid #bbb; }
+  table, .table-wrap, .section, .card { break-inside: avoid; page-break-inside: avoid; }
+}
