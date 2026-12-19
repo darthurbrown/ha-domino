@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Physical devices group HA device records that are the same hardware, with suggestions from MAC addresses and other registry identifiers, and with What breaks walking the combined blast radius.
+- Purchase and warranty notes sit on the physical device. The overview tile counts physical hardware.
+
 ## 1.0.0
 
 Domino for Home Assistant. The sidebar title is Domino. The add-on slug is `domino`. The proposed public repository name is `ha-domino`. This draft is not published.
