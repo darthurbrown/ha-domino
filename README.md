@@ -1,5 +1,7 @@
 # Domino for Home Assistant
 
+![Built with Grok Bot](https://img.shields.io/badge/Built%20with-Grok%20Bot-111111?style=flat)
+
 Domino shows you what falls over.
 
 It is a read-only [Home Assistant app](https://contributors.home-assistant.io/apps/) (the name for add-ons since 2026.2). It discovers the devices, entities, areas, automations, scripts, scenes, helpers and dashboards in a Home Assistant, stores them as a graph, and follows that graph out to the end of the chain.
