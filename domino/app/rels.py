@@ -40,6 +40,7 @@ STRUCTURAL = frozenset(
         "has_label",
         "part_of",
         "tracks",
+        "grouped_as",
     }
 )
 
@@ -65,6 +66,7 @@ REL_LABELS = {
     "has_label": "Label",
     "part_of": "Part of",
     "tracks": "Tracks",
+    "grouped_as": "Physical device",
     "depends_on": "Depends on",
 }
 
@@ -87,6 +89,7 @@ INBOUND_LABELS = {
     "has_label": "Applied to",
     "part_of": "Includes",
     "tracks": "Tracked by",
+    "grouped_as": "Includes HA device",
 }
 
 

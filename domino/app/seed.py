@@ -22,6 +22,15 @@ def seed_demo(db: Database) -> None:
         node_id = row["node_id"]
         fields = {key: value for key, value in row.items() if key != "node_id"}
         db.upsert_manual(node_id, fields)
+    from .physical import link_devices
+
+    with db._lock:
+        link_devices(
+            db._conn,
+            ["device:dev_tv_local", "device:dev_tv_homekit"],
+            name="Living room TV",
+        )
+        db._conn.commit()
 
 
 def refresh_demo(db: Database) -> dict:

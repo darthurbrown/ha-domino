@@ -96,7 +96,7 @@ def export_csv(records: list[dict], *, privacy: bool) -> str:
     return buffer.getvalue()
 
 
-def import_csv(text: str, devices: list[dict]) -> dict:
+def import_csv(text: str, devices: list[dict], aliases: dict[str, str] | None = None) -> dict:
     if len(text.encode("utf-8")) > 1_000_000:
         raise InventoryError("CSV is larger than 1 MB")
     reader = csv.DictReader(io.StringIO(text.lstrip("\ufeff")))
@@ -104,6 +104,9 @@ def import_csv(text: str, devices: list[dict]) -> dict:
         raise InventoryError("CSV has no header row")
     header = {_normal_header(name): name for name in reader.fieldnames if name}
     by_id = {device["node_id"]: device for device in devices}
+    for alias, target in (aliases or {}).items():
+        if target in by_id and alias not in by_id:
+            by_id[alias] = by_id[target]
     by_name: dict[str, list[dict]] = {}
     for device in devices:
         by_name.setdefault(device["name"].casefold(), []).append(device)

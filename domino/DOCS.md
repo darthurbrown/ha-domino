@@ -22,9 +22,13 @@ The time and share mode on the app configuration page are copied in the first ti
 
 IP addresses, MAC addresses and serial numbers are shown by default. Turn on **Share mode** before you screenshot the map or export the CSV for someone else. Addresses written into names, entity ids, paths and states are masked too. A product code such as `M2-b7060e` or `03A52B` is left as written, and so is a `dynamic:` reference id. The real values stay in the database.
 
+## Physical devices
+
+A physical device is one piece of hardware. Home Assistant sometimes stores that hardware as more than one device record, for example a television on a local integration and again through HomeKit. Domino suggests a group when those records share a MAC address or another hardware identifier from the device registry. Open **Physical** to accept or dismiss a suggestion, or link records yourself. What breaks on the physical device, or on one of its HA records, shows the combined blast radius.
+
 ## Purchase and warranty
 
-On a device page, or on Inventory, you can record a purchase date, store, order number, price, warranty end and notes. Discovery never overwrites them. Warranties that end within six months are highlighted, and expired ones are marked. Export and import those columns as CSV. A column you leave out of an import is kept. A blank cell clears that field.
+On a device page, a physical device page, or on Inventory, you can record a purchase date, store, order number, price, warranty end and notes. Discovery never overwrites them. When HA records are grouped, the notes live on the physical device. Warranties that end within six months are highlighted, and expired ones are marked. Export and import those columns as CSV. A column you leave out of an import is kept. A blank cell clears that field.
 
 ## Upgrading from HA System Map 0.1.0
 
