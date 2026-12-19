@@ -16,6 +16,8 @@ import sqlite3
 import uuid
 from datetime import datetime, timezone
 
+from .display import is_service_device, preferred_member
+
 PHYSICAL_KIND = "physical_device"
 GROUPED_REL = "grouped_as"
 MANUAL_FIELDS = ("purchase_date", "store", "order_number", "price", "warranty_end", "notes")
@@ -294,28 +296,55 @@ def list_suggestions(conn: sqlite3.Connection, *, status: str = "pending") -> li
 
 
 def overview_counts(conn: sqlite3.Connection) -> dict:
-    grouped = conn.execute("SELECT COUNT(*) AS n FROM physical_devices").fetchone()["n"]
-    ha_devices = conn.execute(
-        "SELECT COUNT(*) AS n FROM nodes WHERE kind = 'device' AND present = 1"
-    ).fetchone()["n"]
-    members_present = conn.execute(
-        """
-        SELECT COUNT(*) AS n
-        FROM physical_members m
-        JOIN nodes n ON n.node_id = m.ha_device_id
-        WHERE n.present = 1
-        """
-    ).fetchone()["n"]
-    ungrouped = max(int(ha_devices) - int(members_present), 0)
+    grouped_rows = list(conn.execute("SELECT physical_id FROM physical_devices"))
+    grouped_active = 0
+    grouped_stale = 0
+    for row in grouped_rows:
+        node = conn.execute(
+            "SELECT present FROM nodes WHERE node_id = ?",
+            (row["physical_id"],),
+        ).fetchone()
+        if node is not None and node["present"]:
+            grouped_active += 1
+        else:
+            grouped_stale += 1
+    membership = {
+        row["ha_device_id"]
+        for row in conn.execute("SELECT ha_device_id FROM physical_members")
+    }
+    ha_devices = 0
+    ha_present = 0
+    ungrouped = 0
+    services = 0
+    stale = grouped_stale
+    for row in conn.execute("SELECT * FROM nodes WHERE kind = 'device'"):
+        ha_devices += 1
+        attrs = json.loads(row["attrs_json"] or "{}")
+        service = is_service_device(attrs, name=row["name"] or "")
+        if not row["present"]:
+            stale += 1
+            continue
+        ha_present += 1
+        if service:
+            services += 1
+            continue
+        if row["node_id"] not in membership:
+            ungrouped += 1
     pending = conn.execute(
         "SELECT COUNT(*) AS n FROM physical_suggestions WHERE status = 'pending'"
     ).fetchone()["n"]
-    hardware = int(grouped) + ungrouped
+    hardware = grouped_active + ungrouped
     return {
-        "grouped": int(grouped),
+        "grouped": grouped_active,
+        "grouped_hardware": grouped_active,
         "ungrouped": ungrouped,
+        "standalone_ha_devices": ungrouped,
         "hardware": hardware,
-        "ha_devices": int(ha_devices),
+        "physical_devices": hardware,
+        "ha_devices": ha_present,
+        "ha_device_records": ha_devices,
+        "services": services,
+        "stale": stale,
         "pending_suggestions": int(pending),
     }
 
@@ -650,7 +679,14 @@ def _group_attrs(physical_id: str, member_nodes: list[dict]) -> dict:
     serials = []
     manufacturers = []
     models = []
+    preferred = preferred_member(member_nodes)
+    ordered = []
+    if preferred:
+        ordered.append(preferred)
     for node in member_nodes:
+        if preferred is None or node.get("node_id") != preferred.get("node_id"):
+            ordered.append(node)
+    for node in ordered:
         attrs = node.get("attrs") or {}
         for mac in attrs.get("macs") or ([] if not attrs.get("mac") else [attrs.get("mac")]):
             if mac and mac not in macs:
@@ -664,6 +700,7 @@ def _group_attrs(physical_id: str, member_nodes: list[dict]) -> dict:
         model = attrs.get("model")
         if model and model not in models:
             models.append(model)
+    preferred_attrs = (preferred or {}).get("attrs") or {}
     return {
         "physical_id": physical_id,
         "member_ids": [node["node_id"] for node in member_nodes],
@@ -671,8 +708,8 @@ def _group_attrs(physical_id: str, member_nodes: list[dict]) -> dict:
         "mac": macs[0] if macs else None,
         "macs": macs or None,
         "serial_number": serials[0] if serials else None,
-        "manufacturer": manufacturers[0] if manufacturers else None,
-        "model": models[0] if models else None,
+        "manufacturer": preferred_attrs.get("manufacturer") or (manufacturers[0] if manufacturers else None),
+        "model": preferred_attrs.get("model") or (models[0] if models else None),
     }
 
 

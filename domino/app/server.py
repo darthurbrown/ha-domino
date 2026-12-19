@@ -49,6 +49,7 @@ from .queries import (
     expected_offline_label_ids,
     resolve_node_id,
     search,
+    list_linkable_devices,
 )
 from .reports import impact_report, inventory_report, loop_report, loops_report
 
@@ -58,6 +59,10 @@ WEB_DIR = Path(__file__).resolve().parent.parent / "web"
 SUPERVISOR_IP = "172.30.32.2"
 _PREFIX = re.compile(r"/[A-Za-z0-9_./-]*")
 _TIME = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
+_CADENCE = frozenset({"daily", "weekly", "monthly", "manual"})
+_WEEKDAYS = frozenset({"0", "1", "2", "3", "4", "5", "6"})
+_MONTHDAYS = {str(day) for day in range(1, 29)}
+_RETENTION = frozenset({"30", "90", "365", "0"})
 
 _refresh_lock = asyncio.Lock()
 
@@ -328,6 +333,19 @@ def create_app(
             "errors": result["errors"],
         }
 
+    @app.get("/api/devices")
+    def devices_route(q: str = "", exclude: str = ""):
+        privacy = _privacy(db)
+        skip = [item for item in exclude.split(",") if item.strip()]
+
+        def run(conn):
+            resolved = [
+                resolve_node_id(conn, item.strip()) if privacy else item.strip() for item in skip
+            ]
+            return {"devices": list_linkable_devices(conn, q=q, exclude=resolved)}
+
+        return _present(_read(db, run), privacy)
+
     @app.get("/api/physical")
     def physical_route():
         privacy = _privacy(db)
@@ -452,6 +470,26 @@ def create_app(
             if not _TIME.match(value):
                 return JSONResponse({"error": "Refresh time must be HH:MM"}, status_code=400)
             db.set_setting("refresh_time", value)
+        if "refresh_cadence" in body:
+            value = str(body["refresh_cadence"]).strip().lower()
+            if value not in _CADENCE:
+                return JSONResponse({"error": "Refresh cadence must be daily, weekly, monthly, or manual"}, status_code=400)
+            db.set_setting("refresh_cadence", value)
+        if "refresh_weekday" in body:
+            value = str(body["refresh_weekday"]).strip()
+            if value not in _WEEKDAYS:
+                return JSONResponse({"error": "Weekday must be 0 (Monday) through 6 (Sunday)"}, status_code=400)
+            db.set_setting("refresh_weekday", value)
+        if "refresh_monthday" in body:
+            value = str(body["refresh_monthday"]).strip()
+            if value not in _MONTHDAYS:
+                return JSONResponse({"error": "Day of month must be 1 through 28"}, status_code=400)
+            db.set_setting("refresh_monthday", value)
+        if "snapshot_retention_days" in body:
+            value = str(body["snapshot_retention_days"]).strip()
+            if value not in _RETENTION:
+                return JSONResponse({"error": "Snapshot retention must be 30, 90, 365, or 0 to keep all"}, status_code=400)
+            db.set_setting("snapshot_retention_days", value)
         if "expected_offline_labels" in body:
             try:
                 labels = parse_expected_offline_labels(body["expected_offline_labels"])
@@ -459,6 +497,13 @@ def create_app(
                 return JSONResponse({"error": str(exc)}, status_code=400)
             db.set_setting("expected_offline_labels", json.dumps(labels))
         return _status(db, dev, mode)
+
+    @app.post("/api/snapshots/trim")
+    def trim_snapshots():
+        result = db.prune_snapshots(vacuum=True)
+        status = _status(db, dev, mode)
+        status["trim"] = result
+        return status
 
     @app.post("/api/refresh")
     async def refresh_route():
@@ -510,6 +555,12 @@ def _status(db: Database, dev: bool, mode: str) -> dict:
         "mode": mode,
         "privacy_mode": _privacy(db),
         "refresh_time": db.get_setting("refresh_time", "03:00"),
+        "refresh_cadence": db.get_setting("refresh_cadence", "daily") or "daily",
+        "refresh_weekday": db.get_setting("refresh_weekday", "0") or "0",
+        "refresh_monthday": db.get_setting("refresh_monthday", "1") or "1",
+        "snapshot_retention_days": str(db.retention_days()),
+        "database_bytes": db.database_size(),
+        "snapshot_count": db.snapshot_count(),
         "expected_offline_labels": _expected_offline_labels(db),
         "last_error": db.get_setting("last_error", ""),
         "ha_version": snapshot["ha_version"] if snapshot else "",
@@ -635,26 +686,60 @@ async def _refresh_background(db: Database, refresher) -> None:
 
 async def _scheduler(db: Database, refresher, stop: asyncio.Event) -> None:
     while not stop.is_set():
-        delay = _seconds_until(db.get_setting("refresh_time", "03:00") or "03:00")
+        delay = _seconds_until_refresh(db)
         try:
             await asyncio.wait_for(stop.wait(), timeout=max(delay, 1))
             return
         except asyncio.TimeoutError:
             pass
+        if (db.get_setting("refresh_cadence", "daily") or "daily") == "manual":
+            continue
         try:
             await _refresh(db, refresher)
-            log.info("nightly refresh finished")
+            log.info("scheduled refresh finished")
         except Exception:
-            log.warning("nightly refresh failed")
-            db.set_setting("last_error", "The nightly refresh could not reach Home Assistant.")
+            log.warning("scheduled refresh failed")
+            db.set_setting("last_error", "The scheduled refresh could not reach Home Assistant.")
 
 
-def _seconds_until(hhmm: str) -> float:
+def _seconds_until_refresh(db: Database) -> float:
+    cadence = (db.get_setting("refresh_cadence", "daily") or "daily").strip().lower()
+    if cadence == "manual":
+        return 60.0
+    hhmm = db.get_setting("refresh_time", "03:00") or "03:00"
+    weekday = db.get_setting("refresh_weekday", "0") or "0"
+    monthday = db.get_setting("refresh_monthday", "1") or "1"
+    return _seconds_until(hhmm, cadence=cadence, weekday=weekday, monthday=monthday)
+
+
+def _seconds_until(hhmm: str, *, cadence: str = "daily", weekday: str = "0", monthday: str = "1") -> float:
     if not _TIME.match(hhmm):
         hhmm = "03:00"
     hour, minute = (int(part) for part in hhmm.split(":"))
     now = datetime.now().astimezone()
     target = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
-    if target <= now:
+    if cadence == "weekly":
+        try:
+            wanted = int(weekday)
+        except ValueError:
+            wanted = 0
+        wanted = min(max(wanted, 0), 6)
+        days_ahead = (wanted - target.weekday()) % 7
+        target = target + timedelta(days=days_ahead)
+        if target <= now:
+            target += timedelta(days=7)
+    elif cadence == "monthly":
+        try:
+            day = int(monthday)
+        except ValueError:
+            day = 1
+        day = min(max(day, 1), 28)
+        target = target.replace(day=day)
+        if target <= now:
+            month = target.month + 1
+            year = target.year + (1 if month == 13 else 0)
+            month = 1 if month == 13 else month
+            target = target.replace(year=year, month=month, day=day)
+    elif target <= now:
         target += timedelta(days=1)
     return (target - now).total_seconds()

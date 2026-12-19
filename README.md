@@ -42,6 +42,23 @@ Home Assistant's Related lookup follows the registry one step: the device, its e
 
 ![Everything involved in Goodnight: the script it calls, the scene, the lights, the Hue integration, and the dashboards those lights appear on.](docs/images/goodnight-involved.png)
 
+## What 1.1.1 adds
+
+Released 2026-12-19.
+
+- Printable reports default to landscape. Inventory headings stay with their tables, and a continuation header does not say "(continued)" until a table actually continues. Tick boxes stay beside multi-line loop titles.
+- If printing does not open inside the Home Assistant Companion App, open Domino in a regular browser (Safari, Chrome, or Firefox) to print or save as PDF.
+- Physical devices, grouped hardware, and standalone HA devices are counted with the same terms on Overview, Search, Physical, and the Inventory PDF. Services and software, and records that are not in the latest refresh, are listed separately.
+- Child devices nest under the parent they connect through. Linking HA devices uses a searchable picker.
+- Findings, Changes, and Search show the parent device and integration. Updated rows name the fields that changed.
+- Settings can refresh daily, weekly, monthly, or only on demand, and can keep the last 30, 90, or 365 days of snapshots, or all of them.
+
+## Print / Save as PDF
+
+What breaks, item pages, loops, Inventory, and Physical devices open a point-in-time report. The printable page is landscape, black on white, and is a document of its own so it can print from Home Assistant Ingress. Use the browser dialog to print or to save as PDF.
+
+If printing does not open inside the Home Assistant Companion App on macOS or iOS, open Domino in a regular browser (Safari, Chrome, or Firefox) to print or save as PDF.
+
 ## What 1.1.0 adds
 
 Released 2026-12-19.
@@ -80,7 +97,7 @@ This is aimed at Home Assistant OS on a Raspberry Pi 5 (`aarch64`). The image is
 
 The Supervisor builds the image on the Pi. The first install takes several minutes.
 
-Domino 1.1.0 is published at [github.com/darthurbrown/ha-domino](https://github.com/darthurbrown/ha-domino).
+Domino 1.1.1 is published at [github.com/darthurbrown/ha-domino](https://github.com/darthurbrown/ha-domino).
 
 1. Settings → Apps → Install app. Open the menu (three dots) and choose **Repositories**.
 2. Add `https://github.com/darthurbrown/ha-domino`, then close the dialog. If the list is stale, use the menu to reload.

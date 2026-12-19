@@ -34,6 +34,8 @@ def render_report(
             _header(report, demo_name=demo_name, privacy=privacy),
             _inventory_counts(report),
             *[_inventory_area(area) for area in report.get("areas") or []],
+            _inventory_extra("Services and software", report.get("services") or []),
+            _inventory_extra("Not in the latest refresh", report.get("stale") or []),
             _notes(),
             "</article>",
         ]
@@ -137,6 +139,7 @@ def footer_css(
     version_label = f"Domino v{version}" if version else "Domino"
     return (
         "@page {\n"
+        "  size: landscape;\n"
         f"  @bottom-left {{ content: {_css_string(generated)}; }}\n"
         f"  @bottom-center {{ content: {_css_string(version_label)}; }}\n"
         f"  @top-left {{ content: {_css_string(continuation_left)}; }}\n"
@@ -199,7 +202,7 @@ def _toolbar(back_hash: str) -> str:
     return f"""  <div class="print-toolbar">
     <a href="{escape(href, quote=True)}">Back to the map</a>
     <button type="button" id="print-now">Print / Save as PDF</button>
-    <p class="toolbar-note">This page is a point-in-time report. Use the browser print dialog to print it or save it as a PDF. It works inside Home Assistant Ingress because it is a page of its own.</p>
+    <p class="toolbar-note">This page is a point-in-time report. Use the browser print dialog to print it or save it as a PDF. It works inside Home Assistant Ingress because it is a page of its own. If printing does not open inside the Home Assistant Companion App, open Domino in a regular browser (Safari, Chrome, or Firefox) to print or save as PDF.</p>
   </div>
 """
 
@@ -428,7 +431,10 @@ def _inventory_counts(report: dict) -> str:
     warranty = counts.get("warranty") or {}
     facts = [
         ("Physical devices", counts.get("physical_devices")),
+        ("Grouped hardware", counts.get("grouped_hardware")),
         ("Standalone HA devices", counts.get("standalone_ha_devices")),
+        ("Services and software", counts.get("services") or ""),
+        ("Not in the latest refresh", counts.get("stale") or ""),
         ("Areas", counts.get("areas")),
         ("No area", counts.get("unassigned") or ""),
         ("In warranty", warranty.get("ok") or ""),
@@ -457,8 +463,7 @@ def _inventory_area(area: dict) -> str:
         for item in physical:
             parts.append(_physical_card(item))
     if standalone:
-        parts.append('      <h3 class="standalone-heading">Standalone HA devices</h3>')
-        parts.append(_standalone_table(standalone, area_name=name))
+        parts.append(_standalone_table(standalone, area_name=name, heading=f"{name} · Standalone HA devices"))
     if not physical and not standalone:
         parts.append('      <p class="empty">None.</p>')
     parts.append("    </section>")
@@ -467,8 +472,7 @@ def _inventory_area(area: dict) -> str:
 
 def _physical_card(item: dict) -> str:
     facts = [
-        ("Manufacturer", item.get("manufacturer")),
-        ("Model", item.get("model")),
+        ("Manufacturer / model", item.get("manufacturer_model") or item.get("manufacturer") or item.get("model")),
         ("Integrations", item.get("integration")),
         ("HA device records", str(item.get("member_count") or len(item.get("members") or []))),
     ]
@@ -497,29 +501,44 @@ def _physical_card(item: dict) -> str:
 """
 
 
-def _standalone_table(items: list[dict], *, area_name: str) -> str:
+def _standalone_table(items: list[dict], *, area_name: str, heading: str | None = None) -> str:
     rows = []
     for item in items:
-        model = " ".join(bit for bit in (item.get("manufacturer") or "", item.get("model") or "") if bit)
+        model = item.get("manufacturer_model") or " ".join(
+            bit for bit in (item.get("manufacturer") or "", item.get("model") or "") if bit
+        )
         purchase = _purchase_line(item)
         removed = "" if item.get("present", True) else " · not in the latest refresh"
+        depth = int(item.get("depth") or 0)
+        prefix = "↳ " if depth else ""
         rows.append(
-            "<tr class=\"inventory-row\">"
-            f"<td>{escape(item.get('name') or '')}{escape(removed)}</td>"
+            f'<tr class="inventory-row depth-{depth}">'
+            f"<td>{escape(prefix + (item.get('name') or ''))}{escape(removed)}</td>"
             f"<td>{escape(model)}</td>"
             f"<td>{escape(item.get('integration') or '')}</td>"
             f"<td>{escape(purchase)}</td>"
             "</tr>"
         )
-    continued = f"{area_name} · Standalone HA devices (continued)"
+    title = heading or f"{area_name} · Standalone HA devices"
     return (
         '<table class="inventory-table">'
         "<thead>"
-        f'<tr class="area-continued-head"><th colspan="4">{escape(continued)}</th></tr>'
+        f'<tr class="area-continued-head"><th colspan="4">{escape(title)}</th></tr>'
         "<tr>"
         "<th>Device</th><th>Manufacturer / model</th><th>Integration</th><th>Purchase and warranty</th>"
         "</tr></thead>"
         "<tbody>" + "".join(rows) + "</tbody></table>"
+    )
+
+
+def _inventory_extra(heading: str, items: list[dict]) -> str:
+    if not items:
+        return ""
+    return (
+        '    <section class="block area-block">'
+        f'      <h2 class="area-name">{escape(heading)} <span class="count">{len(items)}</span></h2>'
+        + _standalone_table(items, area_name=heading, heading=heading)
+        + "    </section>"
     )
 
 

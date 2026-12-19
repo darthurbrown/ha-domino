@@ -14,7 +14,7 @@ After the app is started, it appears in the sidebar as **Domino**. Only administ
 
 ## Refresh
 
-The map refreshes every night at the time in Settings, and whenever you press **Refresh**. The first refresh is a baseline. Later refreshes list what appeared, disappeared, became unavailable, or changed.
+The map refreshes on the cadence in Settings: daily, weekly, monthly, or only when you press **Refresh**. The first refresh is a baseline. Later refreshes list what appeared, disappeared, became unavailable, or changed. Snapshot retention defaults to 90 days and always keeps the latest snapshot.
 
 ## Loops
 
@@ -32,9 +32,11 @@ A physical device is one piece of hardware. Home Assistant sometimes stores that
 
 ## Print / Save as PDF
 
-On What breaks, an item page, a loop, or the loops list, **Print / Save as PDF** opens a point-in-time report. The header has the generated time and the map snapshot time. If the target is a physical device, or belongs to one, that hardware is at the top with its area, manufacturer, model, grouped HA records and purchase notes. Affected rows have a tick box so you can cross them off on paper. Generic names such as Battery keep the parent device beside them. A notes box is at the bottom. The printable page is black on white and does not include the sidebar, search or action buttons. It is a page of its own, so printing works inside the Home Assistant Ingress frame. Use the browser dialog to print or to save as PDF.
+On What breaks, an item page, a loop, or the loops list, **Print / Save as PDF** opens a point-in-time report. The header has the generated time and the map snapshot time. If the target is a physical device, or belongs to one, that hardware is at the top with its area, manufacturer, model, grouped HA records and purchase notes. Affected rows have a tick box so you can cross them off on paper. Generic names such as Battery keep the parent device beside them. A notes box is at the bottom. The printable page is landscape, black on white, and does not include the sidebar, search or action buttons. It is a page of its own, so printing works inside the Home Assistant Ingress frame. Use the browser dialog to print or to save as PDF.
 
-Inventory and Physical devices also open **Print / Save as PDF**. That report lists physical hardware and standalone HA devices by area, with manufacturer, model, integrations and purchase notes. Unassigned devices are last. Each printed page has the generated time, Domino version and page number. Later pages reprint a continuation header. If an area table continues onto the next page, that page repeats the area name with "(continued)". Device cards, table rows and the notes box stay on one page.
+If printing does not open inside the Home Assistant Companion App, open Domino in a regular browser (Safari, Chrome, or Firefox) to print or save as PDF.
+
+Inventory and Physical devices also open **Print / Save as PDF**. That report lists physical hardware and standalone HA devices by area, with manufacturer, model, integrations and purchase notes. Child devices sit under the parent they connect through. Services and software, and records that are not in the latest refresh, are listed separately. Unassigned devices are last. Each printed page has the generated time, Domino version and page number. Later pages reprint a continuation header. If an area table continues onto the next page, that page repeats the area name with the column headers. Device cards, table rows and the notes box stay on one page.
 
 Printout times use the Home Assistant timezone. Domino reads `time_zone` from `/api/config` during refresh and stores only that value.
 

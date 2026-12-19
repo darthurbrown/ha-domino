@@ -65,7 +65,10 @@ def test_cedar_house_suggests_the_ups_pair_and_keeps_the_tv_group(tmp_path):
     assert member_ids == {"device:dev_tv_local", "device:dev_tv_homekit"}
     assert page["physical"]["grouped"] == 1
     assert page["physical"]["pending_suggestions"] >= 1
-    assert page["physical"]["hardware"] == page["physical"]["ha_devices"] - 1
+    assert page["physical"]["grouped_hardware"] == 1
+    assert page["physical"]["hardware"] == page["physical"]["grouped"] + page["physical"]["ungrouped"]
+    assert page["physical"]["services"] >= 1
+    assert page["physical"]["hardware"] < page["physical"]["ha_devices"]
 
 
 def test_manual_link_unlink_rename_and_split(tmp_path):

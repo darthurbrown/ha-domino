@@ -9,10 +9,21 @@ from __future__ import annotations
 import json
 import sqlite3
 import threading
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from .graph import Edge, Node
+
+USER_ATTR_LABELS = {
+    "area_id": "area",
+    "sw_version": "firmware",
+    "hw_version": "hardware version",
+    "disabled_by": "disabled/enabled",
+    "manufacturer": "manufacturer",
+    "model": "model",
+}
+RETENTION_DAYS = {30, 90, 365, 0}
+DEFAULT_RETENTION_DAYS = 90
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS nodes (
@@ -129,6 +140,53 @@ class Database:
             row = self._conn.execute("SELECT COUNT(*) AS n FROM snapshots").fetchone()
             return int(row["n"])
 
+    def database_size(self) -> int:
+        total = 0
+        for suffix in ("", "-wal", "-shm"):
+            path = Path(str(self.path) + suffix)
+            if path.is_file():
+                total += path.stat().st_size
+        return total
+
+    def retention_days(self) -> int:
+        raw = self.get_setting("snapshot_retention_days", str(DEFAULT_RETENTION_DAYS))
+        try:
+            value = int(raw)
+        except (TypeError, ValueError):
+            return DEFAULT_RETENTION_DAYS
+        if value not in RETENTION_DAYS:
+            return DEFAULT_RETENTION_DAYS
+        return value
+
+    def prune_snapshots(self, keep_days: int | None = None, *, vacuum: bool = True) -> dict:
+        """Drop snapshots older than the retention window. Always keep the latest."""
+        days = self.retention_days() if keep_days is None else keep_days
+        removed = 0
+        with self._lock:
+            latest = self._conn.execute("SELECT id, taken_at FROM snapshots ORDER BY id DESC LIMIT 1").fetchone()
+            if latest is None:
+                return {"removed": 0, "kept": 0, "database_bytes": self.database_size()}
+            if days and days > 0:
+                cutoff = utcnow() - timedelta(days=int(days))
+                cutoff_stamp = iso(cutoff)
+                old = [
+                    row["id"]
+                    for row in self._conn.execute(
+                        "SELECT id, taken_at FROM snapshots WHERE id != ? AND taken_at < ?",
+                        (latest["id"], cutoff_stamp),
+                    )
+                ]
+                for snapshot_id in old:
+                    self._conn.execute("DELETE FROM changes WHERE snapshot_id = ?", (snapshot_id,))
+                    self._conn.execute("DELETE FROM snapshots WHERE id = ?", (snapshot_id,))
+                    removed += 1
+            kept = int(self._conn.execute("SELECT COUNT(*) AS n FROM snapshots").fetchone()["n"])
+            self._conn.commit()
+            if vacuum:
+                self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                self._conn.execute("VACUUM")
+        return {"removed": removed, "kept": kept, "database_bytes": self.database_size()}
+
     def get_setting(self, key: str, default: str | None = None) -> str | None:
         with self._lock:
             row = self._conn.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
@@ -228,9 +286,7 @@ class Database:
                         changes.append(("added", "node", node.node_id, f"{node.name} appeared"))
                     continue
                 came_back = previous["present"] == 0
-                state_changed = (previous["state_summary"] or "") != (node.state_summary or "")
-                name_changed = (previous["name"] or "") != (node.name or "")
-                attrs_changed = (previous["attrs_json"] or "{}") != attrs
+                changed_fields = _user_facing_changes(previous, node)
                 self._conn.execute(
                     """
                     UPDATE nodes
@@ -253,20 +309,14 @@ class Database:
                     continue
                 if came_back:
                     changes.append(("added", "node", node.node_id, f"{node.name} came back"))
-                elif state_changed and node.state_summary == "unavailable":
+                elif "state" in changed_fields and node.state_summary == "unavailable":
                     changes.append(
                         ("unavailable", "node", node.node_id, f"{node.name} is unavailable")
                     )
-                elif state_changed or name_changed or attrs_changed:
-                    before = previous["state_summary"] or "unknown"
-                    after = node.state_summary or "unknown"
-                    if state_changed and not name_changed:
-                        summary = f"{node.name} changed from {before} to {after}"
-                    elif name_changed:
-                        summary = f"{previous['name']} is now called {node.name}"
-                    else:
-                        summary = f"{node.name} was updated"
-                    changes.append(("updated", "node", node.node_id, summary))
+                elif changed_fields:
+                    changes.append(
+                        ("updated", "node", node.node_id, _update_summary(node.name, previous, node, changed_fields))
+                    )
 
             for node_id, previous in old_nodes.items():
                 if previous["kind"] == "physical_device":
@@ -338,12 +388,14 @@ class Database:
 
             sync_physical(self._conn)
             self._conn.commit()
+            pruned = self.prune_snapshots(vacuum=True)
             return {
                 "snapshot_id": snapshot_id,
                 "taken_at": stamp,
                 "counts": counts,
                 "changes": len(changes),
                 "warnings": warnings,
+                "pruned": pruned,
             }
 
 
@@ -355,6 +407,61 @@ def _ensure_snapshot_time_zone(conn: sqlite3.Connection) -> None:
 
 def _attrs_json(attrs: dict) -> str:
     return json.dumps(attrs, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+
+
+def _decode_attrs(raw: str | None) -> dict:
+    try:
+        value = json.loads(raw or "{}")
+    except json.JSONDecodeError:
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def _user_facing_changes(previous, node: Node) -> list[str]:
+    """Fields a person would recognise. New Domino metadata keys are ignored."""
+    changed: list[str] = []
+    if (previous["name"] or "") != (node.name or ""):
+        changed.append("name")
+    before_state = previous["state_summary"] or ""
+    after_state = node.state_summary or ""
+    if before_state != after_state:
+        disabled_flip = {before_state, after_state} <= {"disabled", "available", ""} or (
+            "disabled" in {before_state, after_state}
+        )
+        changed.append("disabled/enabled" if disabled_flip and "disabled" in {before_state, after_state} else "state")
+    old_attrs = _decode_attrs(previous["attrs_json"])
+    new_attrs = node.attrs or {}
+    for key, label in USER_ATTR_LABELS.items():
+        if key not in old_attrs and key not in new_attrs:
+            continue
+        # A key that appears for the first time after a Domino upgrade is
+        # schema metadata unless it is one of the user-facing fields above
+        # and the previous snapshot already stored device attributes.
+        if key not in old_attrs:
+            if not old_attrs:
+                continue
+            # Empty values were omitted. A newly stored area or firmware is
+            # a real change; a brand-new metadata key is not in this map.
+            if new_attrs.get(key) in (None, "", []):
+                continue
+        if (old_attrs.get(key) or "") != (new_attrs.get(key) or ""):
+            if label not in changed:
+                changed.append(label)
+    if (previous["domain"] or "") != (node.domain or "") or (previous["platform"] or "") != (node.platform or ""):
+        if "integration" not in changed:
+            changed.append("integration")
+    return changed
+
+
+def _update_summary(name: str, previous, node: Node, fields: list[str]) -> str:
+    labels = ", ".join(fields)
+    if fields == ["name"]:
+        return f"{previous['name']} is now called {node.name}"
+    if fields == ["state"]:
+        before = previous["state_summary"] or "unknown"
+        after = node.state_summary or "unknown"
+        return f"{name}: state changed from {before} to {after}"
+    return f"{name}: {labels} changed"
 
 
 def _edge_key(edge) -> tuple:

@@ -359,6 +359,42 @@ def _home(*, include_matter: bool, include_solar: bool, include_porch: bool, mot
             config_entries=["ce_shelly"],
             labels=["occasional"],
         ),
+        _device(
+            "dev_smart_plug",
+            "Smart Plug",
+            manufacturer="Acme",
+            model="Acme Plug 1",
+            area_id="living",
+            config_entries=["ce_shelly"],
+            serial_number="DEMO-AC-001",
+        ),
+        _device(
+            "dev_media_player",
+            'Media Player "Living Room"',
+            manufacturer="ExampleCast",
+            model="EC-Sound",
+            area_id="living",
+            config_entries=["ce_cast"],
+            serial_number="DEMO-MP-001",
+        ),
+        _device(
+            "dev_ha_core",
+            "Home Assistant Core",
+            manufacturer="Home Assistant",
+            model="Home Assistant Core",
+            area_id=None,
+            config_entries=["ce_core"],
+            entry_type="service",
+        ),
+        _device(
+            "dev_addon_mqtt",
+            "Mosquitto broker",
+            manufacturer="Home Assistant",
+            model="Supervisor add-on",
+            area_id=None,
+            config_entries=["ce_hassio"],
+            entry_type="service",
+        ),
     ]
     if include_matter:
         devices.append(
@@ -618,6 +654,8 @@ def _home(*, include_matter: bool, include_solar: bool, include_porch: bool, mot
             {"entry_id": "ce_utility", "domain": "utility_meter", "title": "Daily solar", "state": "loaded", "source": "user"},
             {"entry_id": "ce_template", "domain": "template", "title": "Solar status", "state": "loaded", "source": "user"},
             {"entry_id": "ce_mobile", "domain": "mobile_app", "title": "Jordan's phone", "state": "loaded", "source": "registration"},
+            {"entry_id": "ce_core", "domain": "homeassistant", "title": 'Home Assistant "Core"', "state": "loaded", "source": "system"},
+            {"entry_id": "ce_hassio", "domain": "hassio", "title": "Supervisor", "state": "loaded", "source": "system"},
         ],
         "manifests": [
             {"domain": "hue", "name": "Philips Hue", "dependencies": ["zeroconf"], "iot_class": "local_push"},
@@ -634,6 +672,8 @@ def _home(*, include_matter: bool, include_solar: bool, include_porch: bool, mot
             {"domain": "template", "name": "Template", "dependencies": [], "iot_class": "local_push"},
             {"domain": "utility_meter", "name": "Utility Meter", "dependencies": [], "iot_class": "local_push"},
             {"domain": "mobile_app", "name": "Mobile App", "dependencies": [], "iot_class": "cloud_push"},
+            {"domain": "homeassistant", "name": "Home Assistant", "dependencies": [], "iot_class": "local_push"},
+            {"domain": "hassio", "name": "Home Assistant Supervisor", "dependencies": [], "iot_class": "local_push"},
             {"domain": "frontend", "name": "Frontend", "dependencies": ["http"], "iot_class": "local_push"},
             {"domain": "http", "name": "HTTP", "dependencies": [], "iot_class": "local_push"},
         ],
@@ -717,7 +757,7 @@ def _home(*, include_matter: bool, include_solar: bool, include_porch: bool, mot
                 "name": "Domino for Home Assistant",
                 "slug": "local_domino",
                 "state": "started",
-                "version": "1.1.0",
+                "version": "1.1.1",
                 "description": "This app.",
                 "repository": "local",
             },
@@ -1262,6 +1302,7 @@ def _device(
     mac: str | None = None,
     ip: str | None = None,
     labels: list[str] | None = None,
+    entry_type: str | None = None,
 ) -> dict:
     device = {
         "id": device_id,
@@ -1279,7 +1320,7 @@ def _device(
         "via_device_id": via_device_id,
         "disabled_by": None,
         "labels": labels or [],
-        "entry_type": None,
+        "entry_type": entry_type,
     }
     if mac:
         device["connections"].append(["mac", mac])

@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.1.1 - 2026-12-19
+
+- Printable reports default to landscape. Inventory continuation headers no longer say "(continued)" on the first fragment of a table, and area or section headings stay with the rows that follow them. Tick boxes stay to the left of multi-line loop titles.
+- If Print / Save as PDF does not open inside the Home Assistant Companion App, open Domino in Safari, Chrome, or Firefox to print or save as PDF.
+- Overview, Search, Physical, and the Inventory PDF now distinguish physical devices, grouped hardware, and standalone HA devices. Services and software, and records that are not in the latest refresh, stay out of the active hardware counts.
+- Inventory and the printed inventory nest a child device under the parent it connects through (`via_device_id` or a parent device). Manufacturer and model no longer repeat a brand that is already the start of the model.
+- Device and config-entry names that contain quotation marks render as quotes. A physical device page lists each grouped HA record once under Where it sits. Grouped hardware prefers an enabled, available member for manufacturer and model.
+- Linking HA devices uses a searchable picker by name, integration, or area, with a raw id as a fallback.
+- Findings, Overview unavailable rows, Changes, and Search show the parent device and integration. Added rows no longer repeat "appeared". Updated rows name the fields that changed, and a Domino schema upgrade does not mark unchanged devices as updated.
+- Settings can refresh daily, weekly, monthly, or only when you press Refresh. Snapshot retention defaults to 90 days, always keeps the latest snapshot, shows the database size, and can trim now.
+- Inline Save, Rename, and Add buttons stay pill-shaped. The top bar keeps Refresh visible on narrower desktop widths.
+
 ## 1.1.0 - 2026-12-19
 
 - Physical devices group one or more Home Assistant device records that are the same piece of hardware. Domino suggests a group when records share a MAC address or another hardware identifier already stored from the device registry. You can accept or dismiss a suggestion, link or unlink records, rename the physical device, and split a group back out.

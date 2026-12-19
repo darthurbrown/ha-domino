@@ -18,13 +18,13 @@ The database file is `/data/system-map.db`. If you already run the 0.1.0 app (`l
 
 ## Using it
 
-Press **Refresh** or wait for the nightly refresh. The first one is a baseline. Later ones list what appeared, disappeared, or became unavailable.
+Press **Refresh** or wait for the scheduled refresh. Settings can refresh daily, weekly, monthly, or only on demand. The first one is a baseline. Later ones list what appeared, disappeared, or became unavailable.
 
 **What breaks** walks the chain from a device, integration, or automation, including a script it calls and an event another automation listens for, out to the end of the chain. **Everything involved** lists the triggers, templates, scripts, devices and dashboards that belong to one automation or script.
 
 When two HA device records are the same hardware, group them as a physical device. What breaks then shows the combined blast radius.
 
-Purchase date, store, order number, price, warranty end and notes are optional and survive a refresh. Warranties that end within six months are highlighted. Export and import them as CSV. Inventory and Physical devices can print that list as a PDF, grouped by area.
+Purchase date, store, order number, price, warranty end and notes are optional and survive a refresh. Warranties that end within six months are highlighted. Export and import them as CSV. Inventory and Physical devices can print that list as a PDF, grouped by area. If printing does not open inside the Home Assistant Companion App, open Domino in Safari, Chrome, or Firefox to print or save as PDF.
 
 **Share mode** masks IP addresses, MAC addresses and serial numbers in the page and in the CSV, including when they are written into a name or an entity id. A product code such as `M2-b7060e` or `03A52B` is left as written, and so is a `dynamic:` reference id. The database keeps the real values.
 

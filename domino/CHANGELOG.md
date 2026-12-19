@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.1.1 - 2026-12-19
+
+- Printable reports use landscape pages. Inventory tables keep headings with their rows, and "(continued)" is not printed on the first fragment of a table. Loop checklist boxes stay beside multi-line titles.
+- The print page notes that the Home Assistant Companion App may block printing, and that a regular browser can print or save as PDF.
+- Physical-device counts use the same terms everywhere: physical devices, grouped hardware, and standalone HA devices. Services, software, and records missing from the latest refresh are counted separately.
+- Child devices nest under their parent in Inventory and in the printed inventory. Repeated manufacturer names are collapsed. Quoted names render normally.
+- Findings, Changes, and Search show parent device and integration context. Updated rows name the fields that changed.
+- Settings add daily, weekly, monthly, or manual refresh, and snapshot retention with Trim now.
+
 ## 1.1.0 - 2026-12-19
 
 - Physical devices group HA device records that are the same hardware, with suggestions from MAC addresses and other registry identifiers, and with What breaks walking the combined blast radius.
