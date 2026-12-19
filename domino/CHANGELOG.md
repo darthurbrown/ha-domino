@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.1.2 - 2026-12-19
+
+- Header search is slimmer, and the section links stay on one desktop row with Refresh still visible.
+- Health, findings, loops, and unused lists use aligned tables with the status pill in the first column.
+- Search and Inventory hide disabled devices until you ask to see them. Inventory can group by area. HomeKit Bridge records are listed as services and software. Retired records can be dismissed.
+- Printed inventory headings include a device count, and column headers repeat after a page break.
+- Names decode HTML entities, and lowercase integration slugs are shown with a readable title.
+
 ## 1.1.1 - 2026-12-19
 
 - Printable reports use landscape pages. Inventory tables keep headings with their rows, and "(continued)" is not printed on the first fragment of a table. Loop checklist boxes stay beside multi-line titles.

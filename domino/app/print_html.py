@@ -10,6 +10,7 @@ from __future__ import annotations
 from html import escape
 from urllib.parse import quote
 
+from .display import area_heading, decode_text, format_integration_list
 from .reports import format_stamp
 
 
@@ -450,20 +451,22 @@ def _inventory_counts(report: dict) -> str:
 
 
 def _inventory_area(area: dict) -> str:
-    name = area.get("name") or "Unassigned"
+    name = decode_text(area.get("name") or "Unassigned")
     physical = area.get("physical") or []
     standalone = area.get("standalone") or []
     count = len(physical) + len(standalone)
+    heading = area_heading(name, count)
     parts = [
         '    <section class="block area-block">',
-        f'      <h2 class="area-name">{escape(name)} <span class="count">{count}</span></h2>',
+        f'      <h2 class="area-name">{escape(heading)}</h2>',
     ]
     if physical:
         parts.append('      <h3>Physical devices</h3>')
         for item in physical:
             parts.append(_physical_card(item))
     if standalone:
-        parts.append(_standalone_table(standalone, area_name=name, heading=f"{name} · Standalone HA devices"))
+        standalone_heading = f"{name} · Standalone HA devices" if physical else heading
+        parts.append(_standalone_table(standalone, area_name=name, heading=standalone_heading, show_heading=bool(physical)))
     if not physical and not standalone:
         parts.append('      <p class="empty">None.</p>')
     parts.append("    </section>")
@@ -481,18 +484,22 @@ def _physical_card(item: dict) -> str:
     if members:
         rows = []
         for member in members:
-            bits = [member.get("integration") or "", member.get("manufacturer") or "", member.get("model") or ""]
+            bits = [
+                format_integration_list(member.get("integration") or ""),
+                decode_text(member.get("manufacturer") or ""),
+                decode_text(member.get("model") or ""),
+            ]
             extra = " · ".join(bit for bit in bits if bit)
             missing = "" if member.get("present", True) else " · not in the latest refresh"
             rows.append(
-                f'<li class="member-row"><span class="item-name">{escape(member.get("name") or "")}</span>'
+                f'<li class="member-row"><span class="item-name">{escape(decode_text(member.get("name") or ""))}</span>'
                 f'<span class="item-meta">{escape(extra + missing)}</span></li>'
             )
         member_html = '<ul class="member-list">' + "".join(rows) + "</ul>"
     purchase = _purchase_facts(item)
     removed = "" if item.get("present", True) else ' <span class="item-meta">not in the latest refresh</span>'
     return f"""      <article class="device-card">
-        <p class="physical-name">{escape(item.get("name") or "")}{removed}</p>
+        <p class="physical-name">{escape(decode_text(item.get("name") or ""))}{removed}</p>
         <p class="item-meta">Physical device</p>
         {_facts(facts)}
         {member_html}
@@ -501,11 +508,17 @@ def _physical_card(item: dict) -> str:
 """
 
 
-def _standalone_table(items: list[dict], *, area_name: str, heading: str | None = None) -> str:
+def _standalone_table(
+    items: list[dict],
+    *,
+    area_name: str,
+    heading: str | None = None,
+    show_heading: bool = True,
+) -> str:
     rows = []
     for item in items:
         model = item.get("manufacturer_model") or " ".join(
-            bit for bit in (item.get("manufacturer") or "", item.get("model") or "") if bit
+            bit for bit in (decode_text(item.get("manufacturer") or ""), decode_text(item.get("model") or "")) if bit
         )
         purchase = _purchase_line(item)
         removed = "" if item.get("present", True) else " · not in the latest refresh"
@@ -513,15 +526,17 @@ def _standalone_table(items: list[dict], *, area_name: str, heading: str | None 
         prefix = "↳ " if depth else ""
         rows.append(
             f'<tr class="inventory-row depth-{depth}">'
-            f"<td>{escape(prefix + (item.get('name') or ''))}{escape(removed)}</td>"
-            f"<td>{escape(model)}</td>"
-            f"<td>{escape(item.get('integration') or '')}</td>"
+            f"<td>{escape(prefix + decode_text(item.get('name') or ''))}{escape(removed)}</td>"
+            f"<td>{escape(decode_text(model))}</td>"
+            f"<td>{escape(format_integration_list(item.get('integration') or ''))}</td>"
             f"<td>{escape(purchase)}</td>"
             "</tr>"
         )
-    title = heading or f"{area_name} · Standalone HA devices"
+    title = heading or area_heading(area_name, len(items))
+    heading_html = f'<h3 class="standalone-heading">{escape(title)}</h3>' if show_heading else ""
     return (
-        '<table class="inventory-table">'
+        heading_html
+        + '<table class="inventory-table">'
         "<thead>"
         f'<tr class="area-continued-head"><th colspan="4">{escape(title)}</th></tr>'
         "<tr>"
@@ -534,10 +549,11 @@ def _standalone_table(items: list[dict], *, area_name: str, heading: str | None 
 def _inventory_extra(heading: str, items: list[dict]) -> str:
     if not items:
         return ""
+    title = area_heading(heading, len(items))
     return (
         '    <section class="block area-block">'
-        f'      <h2 class="area-name">{escape(heading)} <span class="count">{len(items)}</span></h2>'
-        + _standalone_table(items, area_name=heading, heading=heading)
+        f'      <h2 class="area-name">{escape(title)}</h2>'
+        + _standalone_table(items, area_name=heading, heading=title, show_heading=False)
         + "    </section>"
     )
 

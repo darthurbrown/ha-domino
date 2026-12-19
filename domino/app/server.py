@@ -36,20 +36,21 @@ from .print_html import footer_css, render_missing, render_report
 from .privacy import mask_text, mask_value
 from .queries import (
     changes,
+    dismiss_inventory,
+    expected_offline_label_ids,
     filters,
     findings,
     impact,
     inventory,
     involved,
+    list_linkable_devices,
     loop_detail,
     loops,
     node_detail,
     overview,
     parse_expected_offline_labels,
-    expected_offline_label_ids,
     resolve_node_id,
     search,
-    list_linkable_devices,
 )
 from .reports import impact_report, inventory_report, loop_report, loops_report
 
@@ -162,6 +163,7 @@ def create_app(
         domain: str = "",
         integration: str = "",
         include_missing: bool = False,
+        include_disabled: bool = False,
     ):
         privacy = _privacy(db)
 
@@ -174,6 +176,7 @@ def create_app(
                 domain=domain,
                 integration=resolve_node_id(conn, integration) if privacy else integration,
                 include_missing=include_missing,
+                include_disabled=include_disabled,
                 privacy=privacy,
             )
 
@@ -332,6 +335,25 @@ def create_app(
             "unmatched": result["unmatched"],
             "errors": result["errors"],
         }
+
+    @app.post("/api/inventory/dismiss")
+    async def inventory_dismiss(request: Request):
+        body = await request.json()
+        privacy = _privacy(db)
+        node_id = str(body.get("node_id") or "")
+        all_stale = bool(body.get("all"))
+
+        def run(conn):
+            ids = []
+            if node_id:
+                ids.append(resolve_node_id(conn, node_id) if privacy else node_id)
+            result = dismiss_inventory(conn, ids, all_stale=all_stale)
+            conn.commit()
+            return result
+
+        if not all_stale and not node_id:
+            return JSONResponse({"error": "node_id or all is required"}, status_code=400)
+        return _present(_write(db, run), privacy)
 
     @app.get("/api/devices")
     def devices_route(q: str = "", exclude: str = ""):

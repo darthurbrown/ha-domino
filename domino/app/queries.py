@@ -13,7 +13,17 @@ import sqlite3
 from collections import defaultdict, deque
 from datetime import date
 
-from .display import is_service_device, manufacturer_model, preferred_member
+from .display import (
+    decode_text,
+    format_integration_list,
+    format_integration_name,
+    format_state_value,
+    is_disabled_record,
+    is_service_device,
+    manufacturer_model,
+    preferred_member,
+    present_name,
+)
 from .loops import detect_loops, loops_for
 from .physical import (
     PHYSICAL_KIND,
@@ -157,6 +167,7 @@ def search(
     domain: str = "",
     integration: str = "",
     include_missing: bool = False,
+    include_disabled: bool = False,
     privacy: bool = False,
     limit: int = 200,
 ) -> dict:
@@ -169,6 +180,8 @@ def search(
         if node["kind"] == "dynamic":
             continue
         if not include_missing and not node["present"]:
+            continue
+        if not include_disabled and _node_disabled(conn, node):
             continue
         if kind and node["kind"] != kind:
             continue
@@ -240,6 +253,7 @@ def search(
         brief["model"] = attrs.get("model") or ""
         brief["manufacturer_model"] = manufacturer_model(brief["manufacturer"], brief["model"])
         brief["area"] = _area_name_from_attrs(conn, attrs)
+        brief["disabled"] = _node_disabled(conn, node)
         if node["kind"] in {"device", PHYSICAL_KIND}:
             brief["integration"] = _device_integration_names(conn, node["node_id"] if node["kind"] == "device" else "")
             if node["kind"] == PHYSICAL_KIND:
@@ -764,10 +778,10 @@ def _with_parent(conn, node: dict) -> dict:
         # Prefer the physical parent when the HA record is grouped, so a
         # blast-radius list names the piece of hardware rather than one
         # integration's device record.
-        node["device_name"] = parent["name"]
+        node["device_name"] = decode_text(parent["name"])
         node["device_id"] = parent["node_id"]
         if parent["node_id"].startswith("physical:"):
-            node["physical_name"] = parent["name"]
+            node["physical_name"] = decode_text(parent["name"])
             node["physical_id"] = parent["node_id"]
     return node
 
@@ -939,12 +953,12 @@ def changes(conn: sqlite3.Connection, since: str | None = None) -> dict:
                 "change_type": row["change_type"],
                 "object_type": row["object_type"],
                 "node_id": row["node_id"],
-                "node_name": row["node_name"],
+                "node_name": present_name(row["node_kind"], row["node_name"] or row["node_id"] or ""),
                 "node_kind": row["node_kind"],
-                "summary": row["summary"],
-                "device_name": _change_device_name(conn, row["node_id"], row["node_kind"]),
+                "summary": decode_text(row["summary"]),
+                "device_name": decode_text(_change_device_name(conn, row["node_id"], row["node_kind"])),
                 "device_id": _change_device_id(conn, row["node_id"], row["node_kind"]),
-                "integration": integration,
+                "integration": format_integration_list(integration),
                 "entity_id": entity_id,
                 "model": model,
                 "manufacturer_model": manufacturer_model(attrs.get("manufacturer"), model),
@@ -956,9 +970,10 @@ def changes(conn: sqlite3.Connection, since: str | None = None) -> dict:
     }
 
 
-def inventory(conn: sqlite3.Connection, today: date | None = None) -> list[dict]:
+def inventory(conn: sqlite3.Connection, today: date | None = None, *, include_dismissed: bool = False) -> list[dict]:
     current = today or date.today()
     rows = []
+    dismissed = _dismissed_ids(conn) if not include_dismissed else set()
     grouped = {
         row["ha_device_id"]
         for row in conn.execute("SELECT ha_device_id FROM physical_members")
@@ -966,11 +981,15 @@ def inventory(conn: sqlite3.Connection, today: date | None = None) -> list[dict]
     for node in conn.execute(
         "SELECT * FROM nodes WHERE kind = 'physical_device' ORDER BY present DESC, name COLLATE NOCASE"
     ):
+        if not node["present"] and node["node_id"] in dismissed:
+            continue
         rows.append(_inventory_row(conn, node, current, grouped=True))
     for node in conn.execute(
         "SELECT * FROM nodes WHERE kind = 'device' ORDER BY present DESC, name COLLATE NOCASE"
     ):
         if node["node_id"] in grouped:
+            continue
+        if not node["present"] and node["node_id"] in dismissed:
             continue
         rows.append(_inventory_row(conn, node, current, grouped=False))
     return nest_inventory(rows)
@@ -1012,8 +1031,9 @@ def _inventory_row(conn, node, today, *, grouped: bool) -> dict:
             area_id = member_attrs.get("area_id")
             if area_id:
                 area = conn.execute("SELECT name FROM nodes WHERE node_id = ?", (f"area:{area_id}",)).fetchone()
-                if area and area["name"] not in areas:
-                    areas.append(area["name"])
+                decoded_area = decode_text(area["name"]) if area else ""
+                if decoded_area and decoded_area not in areas:
+                    areas.append(decoded_area)
             label_text = _inventory_labels(conn, member_id, member_attrs)
             if label_text:
                 label_bits.append(label_text)
@@ -1040,7 +1060,7 @@ def _inventory_row(conn, node, today, *, grouped: bool) -> dict:
         area_id = attrs.get("area_id")
         if area_id:
             area = conn.execute("SELECT name FROM nodes WHERE node_id = ?", (f"area:{area_id}",)).fetchone()
-            area_name = area["name"] if area else ""
+            area_name = decode_text(area["name"]) if area else ""
         labels = _inventory_labels(conn, node["node_id"], attrs)
     via_id = attrs.get("via_device_id") or ""
     parent_id = attrs.get("parent_device_id") or ""
@@ -1054,11 +1074,17 @@ def _inventory_row(conn, node, today, *, grouped: bool) -> dict:
         integration = ", ".join(names)
     else:
         integration = _device_integration_names(conn, node["node_id"])
-    service = False if grouped else is_service_device(attrs, name=node["name"] or "", integration=integration)
+    disabled = _inventory_disabled(conn, node, grouped=grouped)
+    service = False if grouped else is_service_device(
+        attrs,
+        name=present_name(node["kind"], node["name"] or ""),
+        integration=integration,
+    )
     record = {
         "node_id": node["node_id"],
-        "name": node["name"],
+        "name": present_name(node["kind"], node["name"] or node["node_id"]),
         "present": bool(node["present"]),
+        "disabled": disabled,
         "kind": node["kind"],
         "manufacturer": manufacturer,
         "model": model,
@@ -1099,7 +1125,7 @@ def filters(conn: sqlite3.Connection) -> dict:
         kinds.append(PHYSICAL_KIND)
         kinds.sort()
     areas = [
-        {"node_id": row["node_id"], "name": row["name"]}
+        {"node_id": row["node_id"],                 "name": decode_text(row["name"])}
         for row in conn.execute("SELECT node_id, name FROM nodes WHERE kind = 'area' AND present = 1 ORDER BY name")
     ]
     domains = [
@@ -1109,7 +1135,7 @@ def filters(conn: sqlite3.Connection) -> dict:
         )
     ]
     integrations = [
-        {"node_id": row["node_id"], "name": row["name"], "domain": row["domain"]}
+        {"node_id": row["node_id"], "name": format_integration_name(row["name"], row["domain"]), "domain": row["domain"]}
         for row in conn.execute(
             "SELECT node_id, name, domain FROM nodes WHERE kind = 'integration' AND present = 1 ORDER BY name"
         )
@@ -1358,7 +1384,12 @@ def _unused(conn: sqlite3.Connection) -> dict:
         if row["node_id"] in depended:
             continue
         if row["kind"] in {"helper", "script", "scene"}:
-            hints.append(_brief(row))
+            brief = _brief(row)
+            brief["display_state"] = format_state_value(
+                brief.get("state_summary") or "",
+                tz_name=_ha_time_zone(conn),
+            )
+            hints.append(brief)
         elif row["kind"] == "entity":
             entity_count += 1
     hints.sort(key=lambda item: (item["kind"], item["name"].lower()))
@@ -1444,7 +1475,7 @@ def _full(row) -> dict:
         return {
             "node_id": row["node_id"],
             "kind": row["kind"],
-            "name": row["name"] or row["node_id"],
+            "name": present_name(row["kind"], row["name"] or row["node_id"], row["domain"]),
             "domain": row["domain"],
             "platform": row["platform"],
             "state_summary": row["state_summary"],
@@ -1456,7 +1487,7 @@ def _full(row) -> dict:
     return {
         "node_id": row["node_id"],
         "kind": row["kind"],
-        "name": row["name"],
+        "name": present_name(row["kind"], row["name"], row.get("domain")),
         "domain": row["domain"],
         "platform": row["platform"],
         "state_summary": row["state_summary"],
@@ -1692,7 +1723,11 @@ def list_linkable_devices(conn: sqlite3.Connection, *, q: str = "", exclude: lis
     ):
         if node["node_id"] in skip:
             continue
+        if node["state_summary"] == "disabled":
+            continue
         attrs = json.loads(node["attrs_json"] or "{}")
+        if attrs.get("disabled_by"):
+            continue
         area = _area_name_from_attrs(conn, attrs)
         integration = _device_integration_names(conn, node["node_id"])
         hay = " ".join(
@@ -1710,7 +1745,7 @@ def list_linkable_devices(conn: sqlite3.Connection, *, q: str = "", exclude: lis
         found.append(
             {
                 "node_id": node["node_id"],
-                "name": node["name"] or node["node_id"],
+                "name": present_name("device", node["name"] or node["node_id"]),
                 "integration": integration,
                 "area": area,
                 "manufacturer": attrs.get("manufacturer") or "",
@@ -1745,7 +1780,14 @@ def _with_context(conn: sqlite3.Connection, node: dict) -> dict:
         if row:
             integ = conn.execute("SELECT name, domain FROM nodes WHERE node_id = ?", (row["dst"],)).fetchone()
             if integ:
-                enriched["integration"] = integ["name"] or integ["domain"] or ""
+                enriched["integration"] = format_integration_name(integ["name"] or integ["domain"] or "", integ["domain"])
+    if enriched.get("device_name"):
+        enriched["device_name"] = decode_text(enriched["device_name"])
+    if enriched.get("physical_name"):
+        enriched["physical_name"] = decode_text(enriched["physical_name"])
+    if enriched.get("integration"):
+        enriched["integration"] = format_integration_list(enriched["integration"])
+    enriched["disabled"] = is_disabled_record(enriched)
     return enriched
 
 
@@ -1764,10 +1806,13 @@ def _device_integration_names(conn: sqlite3.Connection, device_id: str) -> str:
         ).fetchone()
         if integ:
             row = conn.execute("SELECT name, domain FROM nodes WHERE node_id = ?", (integ["dst"],)).fetchone()
-            name = (row["name"] or row["domain"] or integ["dst"]) if row else integ["dst"]
+            name = format_integration_name(
+                (row["name"] or row["domain"] or integ["dst"]) if row else integ["dst"],
+                row["domain"] if row else "",
+            )
         else:
             row = conn.execute("SELECT name, domain FROM nodes WHERE node_id = ?", (entry_id,)).fetchone()
-            name = (row["name"] or row["domain"] or entry_id) if row else entry_id
+            name = decode_text((row["name"] or row["domain"] or entry_id) if row else entry_id)
         if name and name not in names:
             names.append(name)
     return ", ".join(names)
@@ -1778,7 +1823,7 @@ def _area_name_from_attrs(conn: sqlite3.Connection, attrs: dict) -> str:
     if not area_id:
         return ""
     row = conn.execute("SELECT name FROM nodes WHERE node_id = ?", (f"area:{area_id}",)).fetchone()
-    return row["name"] if row else ""
+    return decode_text(row["name"]) if row else ""
 
 
 def _dedupe_links(links: list[dict]) -> list[dict]:
@@ -1794,6 +1839,13 @@ def _dedupe_links(links: list[dict]) -> list[dict]:
     return found
 
 
+def _ha_time_zone(conn: sqlite3.Connection) -> str:
+    row = conn.execute("SELECT ha_time_zone FROM snapshots ORDER BY id DESC LIMIT 1").fetchone()
+    if row is None:
+        return ""
+    return row["ha_time_zone"] or ""
+
+
 def _snapshot_brief(row) -> dict | None:
     if row is None:
         return None
@@ -1805,3 +1857,63 @@ def _snapshot_brief(row) -> dict | None:
         "counts": json.loads(row["counts_json"] or "{}"),
         "warnings": json.loads(row["warnings_json"] or "[]"),
     }
+
+
+def _node_disabled(conn: sqlite3.Connection, node: dict) -> bool:
+    if is_disabled_record(node):
+        return True
+    if node.get("kind") == PHYSICAL_KIND:
+        members = []
+        for member_id in members_of(conn, node["node_id"]):
+            member = conn.execute("SELECT * FROM nodes WHERE node_id = ?", (member_id,)).fetchone()
+            if member is None:
+                continue
+            members.append(_full(member))
+        return bool(members) and all(is_disabled_record(item) for item in members)
+    return False
+
+
+def _inventory_disabled(conn: sqlite3.Connection, node, *, grouped: bool) -> bool:
+    full = _full(node)
+    if grouped:
+        return _node_disabled(conn, full)
+    return is_disabled_record(full)
+
+
+def _dismissed_ids(conn: sqlite3.Connection) -> set[str]:
+    try:
+        rows = conn.execute("SELECT node_id FROM dismissed_inventory")
+    except sqlite3.OperationalError:
+        return set()
+    return {row["node_id"] for row in rows}
+
+
+def dismiss_inventory(conn: sqlite3.Connection, node_ids: list[str] | None = None, *, all_stale: bool = False) -> dict:
+    """Hide retired inventory records that are no longer in Home Assistant."""
+    from .db import iso, utcnow
+
+    stamp = iso(utcnow())
+    targets: list[str] = []
+    if all_stale:
+        targets = [
+            row["node_id"]
+            for row in conn.execute(
+                "SELECT node_id FROM nodes WHERE present = 0 AND kind IN ('device', 'physical_device')"
+            )
+        ]
+    else:
+        for node_id in node_ids or []:
+            row = conn.execute(
+                "SELECT node_id, present, kind FROM nodes WHERE node_id = ?",
+                (node_id,),
+            ).fetchone()
+            if row is None or row["present"] or row["kind"] not in {"device", "physical_device"}:
+                continue
+            targets.append(row["node_id"])
+    for node_id in targets:
+        conn.execute(
+            "INSERT INTO dismissed_inventory(node_id, dismissed_at) VALUES(?, ?) "
+            "ON CONFLICT(node_id) DO UPDATE SET dismissed_at = excluded.dismissed_at",
+            (node_id, stamp),
+        )
+    return {"dismissed": len(targets), "node_ids": targets}

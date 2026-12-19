@@ -16,7 +16,13 @@ import sqlite3
 import uuid
 from datetime import datetime, timezone
 
-from .display import is_service_device, preferred_member
+from .display import (
+    decode_text,
+    is_disabled_record,
+    is_service_device,
+    preferred_member,
+    present_name,
+)
 
 PHYSICAL_KIND = "physical_device"
 GROUPED_REL = "grouped_as"
@@ -320,11 +326,13 @@ def overview_counts(conn: sqlite3.Connection) -> dict:
     for row in conn.execute("SELECT * FROM nodes WHERE kind = 'device'"):
         ha_devices += 1
         attrs = json.loads(row["attrs_json"] or "{}")
-        service = is_service_device(attrs, name=row["name"] or "")
+        service = is_service_device(attrs, name=decode_text(row["name"] or ""))
         if not row["present"]:
             stale += 1
             continue
         ha_present += 1
+        if is_disabled_record({"state_summary": row["state_summary"], "attrs": attrs}):
+            continue
         if service:
             services += 1
             continue
@@ -658,7 +666,7 @@ def _brief_node(conn, node_id: str) -> dict | None:
     return {
         "node_id": node["node_id"],
         "kind": node["kind"],
-        "name": node["name"],
+        "name": present_name(node["kind"], node["name"], node["domain"]),
         "domain": node["domain"],
         "platform": node["platform"],
         "state_summary": node["state_summary"],

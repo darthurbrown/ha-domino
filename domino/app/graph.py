@@ -11,6 +11,7 @@ import re
 from dataclasses import dataclass, field
 from urllib.parse import urlparse
 
+from .display import decode_text, format_integration_name, present_name
 from .logic import extract_logic
 from .parser import extract_refs, is_entity_id
 from .privacy import scrub_stored
@@ -101,6 +102,7 @@ def build_graph(raw: dict) -> tuple[list[Node], list[Edge], list[str]]:
     edges: dict[tuple, Edge] = {}
 
     def add_node(node: Node) -> Node:
+        node.name = present_name(node.kind, node.name, node.domain or "")
         current = nodes.get(node.node_id)
         if current is None:
             nodes[node.node_id] = node
@@ -204,7 +206,7 @@ def _build_structure(raw, states, nodes, add_node, add_edge, warnings) -> None:
             Node(
                 node_id=f"integration:{domain}",
                 kind="integration",
-                name=manifest.get("name") or domain,
+                name=format_integration_name(manifest.get("name") or domain, domain),
                 domain=domain,
                 state_summary=worst,
                 attrs=scrub_stored(
@@ -233,7 +235,7 @@ def _build_structure(raw, states, nodes, add_node, add_edge, warnings) -> None:
                 Node(
                     node_id=f"integration:{dep}",
                     kind="integration",
-                    name=dep_manifest.get("name") or dep,
+                    name=format_integration_name(dep_manifest.get("name") or dep, dep),
                     domain=dep,
                     state_summary="dependency" if dep not in configured else nodes[f"integration:{dep}"].state_summary,
                 )
@@ -712,22 +714,22 @@ def _safe_identifiers(value) -> list[list[str]]:
 
 def _device_name(device: dict) -> str:
     if device.get("name_by_user"):
-        return str(device["name_by_user"])
+        return decode_text(device["name_by_user"])
     if device.get("name"):
-        return str(device["name"])
+        return decode_text(device["name"])
     bits = [device.get("manufacturer"), device.get("model")]
-    text = " ".join(str(bit) for bit in bits if bit)
+    text = " ".join(decode_text(bit) for bit in bits if bit)
     return text or str(device.get("id"))
 
 
 def _entity_name(entity: dict, state: dict | None) -> str:
     if entity.get("name"):
-        return str(entity["name"])
+        return decode_text(entity["name"])
     if entity.get("original_name"):
-        return str(entity["original_name"])
+        return decode_text(entity["original_name"])
     friendly = _attr(state, "friendly_name")
     if isinstance(friendly, str) and friendly.strip():
-        return friendly.strip()
+        return decode_text(friendly.strip())
     return entity["entity_id"]
 
 

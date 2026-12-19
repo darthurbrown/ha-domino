@@ -90,6 +90,23 @@ function when(iso) {
   return date.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 }
 
+function looksLikeIsoTimestamp(value) {
+  return /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?$/.test(String(value || "").trim());
+}
+
+function formatStateValue(value) {
+  const text = String(value || "").trim();
+  if (!looksLikeIsoTimestamp(text)) return text;
+  const date = new Date(text);
+  if (Number.isNaN(date.getTime())) return text;
+  return date.toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+}
+
+function deviceCountLabel(count) {
+  const n = Number(count) || 0;
+  return n === 1 ? "1 device" : `${n} devices`;
+}
+
 function itemHref(nodeId) {
   return `#/item/${encodeURIComponent(nodeId)}`;
 }
@@ -100,8 +117,15 @@ function chip(kind) {
 
 function stateBadge(state) {
   if (!state) return "";
+  const label = formatStateValue(state);
   const slug = String(state).replace(/[^a-z0-9_]+/gi, "_");
-  return `<span class="badge state-${esc(slug)}">${esc(state)}</span>`;
+  return `<span class="badge state-${esc(slug)}">${esc(label)}</span>`;
+}
+
+function statusPill(label, extraClass) {
+  if (!label) return "";
+  const slug = String(label).replace(/[^a-z0-9_]+/gi, "_");
+  return `<span class="badge ${extraClass || ""} state-${esc(slug)}">${esc(label)}</span>`;
 }
 
 function confidenceBadge(item) {
@@ -109,11 +133,39 @@ function confidenceBadge(item) {
   return `<span class="badge conf-${esc(item.confidence)}">${esc(item.confidence_label || item.confidence)}</span>`;
 }
 
-function nodeLink(node) {
+function nodeLink(node, options) {
   if (!node) return "";
+  const opts = options || {};
   const missing = node.present === false ? " <span class=\"meta\">not in the latest refresh</span>" : "";
   const parent = parentBeside(node);
-  return `<a href="${itemHref(node.node_id)}">${esc(node.name)}</a>${parent} ${chip(node.kind)}${stateBadge(node.state_summary) ? " " + stateBadge(node.state_summary) : ""}${missing}`;
+  const kind = opts.hideKind ? "" : ` ${chip(node.kind)}`;
+  const state = opts.hideState ? "" : (stateBadge(node.state_summary) ? " " + stateBadge(node.state_summary) : "");
+  return `<a href="${itemHref(node.node_id)}">${esc(node.name)}</a>${parent}${kind}${state}${missing}`;
+}
+
+function alignedTable(headers, rows, empty) {
+  if (!rows || !rows.length) return `<p class="empty">${esc(empty || "Nothing recorded.")}</p>`;
+  const head = headers.map((header) => `<th>${esc(header)}</th>`).join("");
+  return `<div class="table-wrap"><table class="aligned-table"><thead><tr>${head}</tr></thead><tbody>${rows.join("")}</tbody></table></div>`;
+}
+
+function nodeTable(items, empty, options) {
+  const opts = options || {};
+  if (!items || !items.length) return `<p class="empty">${esc(empty || "Nothing recorded.")}</p>`;
+  const rows = items.map((item) => {
+    const node = item.node || item;
+    const pill = opts.pill
+      ? opts.pill(item, node)
+      : statusPill(node.state_summary || item.finding || kindLabel(node.kind), node.state_summary ? "" : "");
+    const detail = item.detail ? `<span class="meta">${esc(item.detail)}</span>` : "";
+    const where = item.where_found ? `<span class="meta">${esc(item.where_found)}</span>` : "";
+    return `<tr>
+      <td class="col-status">${pill}</td>
+      <td class="col-main">${nodeLink(node, { hideKind: true, hideState: true })} ${confidenceBadge(item)} ${detail} ${where}</td>
+      <td class="col-kind">${esc(kindLabel(node.kind))}</td>
+    </tr>`;
+  });
+  return alignedTable(["Status", "Name", "Kind"], rows, empty).replace("<th>Kind</th>", '<th class="col-kind">Kind</th>');
 }
 
 function parentBeside(node) {
@@ -245,6 +297,7 @@ function page(title, body, nav) {
   document.title = title ? `${title} · Domino` : "Domino";
   setNav(nav || "");
   if ((nav || "") !== "search") searchInput.value = "";
+  main.classList.toggle("wide", nav === "inventory");
   main.innerHTML = body;
 }
 
@@ -280,10 +333,14 @@ async function renderOverview() {
     .map((key) => `${change[key]} ${key}`)
     .join(", ");
   const attention = data.attention.length
-    ? linkRows(data.attention.map((node) => ({ node, rel_label: "Needs a look" })))
+    ? nodeTable(data.attention.map((node) => ({ node })), "Every config entry is loaded.", {
+        pill: (_item, node) => statusPill(node.state_summary || "not_loaded"),
+      })
     : `<p class="empty">Every config entry is loaded.</p>`;
   const unavailable = data.unavailable.length
-    ? linkRows(data.unavailable.map((node) => ({ node, rel_label: "Unavailable" })))
+    ? nodeTable(data.unavailable.map((node) => ({ node })), "Nothing is unavailable.", {
+        pill: (_item, node) => statusPill(node.state_summary || "unavailable"),
+      })
     : `<p class="empty">Nothing is unavailable.</p>`;
   const expectedCount = data.expected_offline_count || 0;
   const expectedNote = expectedCount
@@ -297,7 +354,7 @@ async function renderOverview() {
         </li>`).join("")}</ul>`
     : `<p class="empty">None.</p>`;
   const unused = data.unused.hints.length
-    ? linkRows(data.unused.hints.map((node) => ({ node, rel_label: "Unused" })))
+    ? unusedTable(data.unused.hints)
     : `<p class="empty">No unused helpers, scripts or scenes in the sample.</p>`;
   const loopCounts = data.loops || {};
   const loopTotal = loopCounts.total || 0;
@@ -351,19 +408,32 @@ async function renderOverview() {
 
 function findingRows(items, empty) {
   if (!items.length) return `<p class="empty">${esc(empty)}</p>`;
-  return linkRows(items.map((item) => ({
-    node: item.node,
-    rel_label: item.finding,
-    detail: item.detail,
-  })));
+  return nodeTable(items, empty, {
+    pill: (item, node) => statusPill(node.state_summary || item.finding || "unavailable"),
+  });
+}
+
+function unusedTable(hints) {
+  const rows = (hints || []).map((node) => {
+    const state = formatStateValue(node.state_summary || node.display_state || "");
+    return `<tr>
+      <td class="col-status">${statusPill(kindLabel(node.kind))}</td>
+      <td class="col-main">${nodeLink(node, { hideKind: true, hideState: true })}</td>
+      <td class="col-state">${esc(state)}</td>
+    </tr>`;
+  });
+  return alignedTable(["Type", "Name", "State"], rows, "No unused helpers, scripts or scenes in the sample.");
 }
 
 function ignoredSection(items) {
   if (!items || !items.length) return "";
-  const rows = linkRows(items.map((item) => ({
+  const rows = nodeTable(items.map((item) => ({
     node: item.node || item,
-    rel_label: item.finding || "Ignored",
-  })));
+    finding: item.finding,
+    detail: item.detail,
+  })), "None.", {
+    pill: (item, node) => statusPill(node.state_summary || item.finding || "Ignored"),
+  });
   return `<details class="fold section">
     <summary>Ignored discoveries <span class="meta">${esc(items.length)}</span></summary>
     <p class="meta">Discovered, then ignored. They are not counted as failures.</p>
@@ -386,12 +456,12 @@ function severityBadge(loop) {
 
 function loopList(loops, empty) {
   if (!loops || !loops.length) return `<p class="empty">${esc(empty)}</p>`;
-  return `<ul class="list">${loops.map((loop) => `
-    <li>
-      ${severityBadge(loop)}
-      <a href="#/loops/${encodeURIComponent(loop.id)}">${esc(loop.summary)}</a>
-      <span class="meta">${esc(loop.length)} step${loop.length === 1 ? "" : "s"}</span>
-    </li>`).join("")}</ul>`;
+  const rows = loops.map((loop) => `<tr>
+      <td class="col-status">${severityBadge(loop)}</td>
+      <td class="col-main"><a href="#/loops/${encodeURIComponent(loop.id)}">${esc(loop.summary)}</a></td>
+      <td class="col-steps">${esc(loop.length)} step${loop.length === 1 ? "" : "s"}</td>
+    </tr>`);
+  return alignedTable(["Status", "Loop", "Steps"], rows, empty);
 }
 
 function loopChain(loop) {
@@ -545,6 +615,8 @@ async function renderSearch(params) {
   ["kind", "area", "domain", "integration"].forEach((key) => {
     if (params.get(key)) query.set(key, params.get(key));
   });
+  const includeDisabled = params.get("disabled") === "1";
+  if (includeDisabled) query.set("include_disabled", "true");
   const data = await api(`api/search?${query.toString()}`);
   const rows = data.results.length
     ? `<ul class="list">${data.results.map((node) => {
@@ -552,7 +624,7 @@ async function renderSearch(params) {
           ? `<a class="chip" href="${itemHref(node.physical.node_id)}">${esc(node.physical.name)}</a>`
           : "";
         const context = node.kind === "device" || node.kind === "physical_device"
-          ? `<span class="meta">${esc([node.integration, manufacturerModel(node)].filter(Boolean).join(" · "))}</span>`
+          ? `<span class="meta">${esc(manufacturerModel(node))}</span>`
           : "";
         return `<li>${nodeLink(node)} ${physicalChip} ${labelChips(node.labels)} ${context}</li>`;
       }).join("")}</ul>`
@@ -560,8 +632,18 @@ async function renderSearch(params) {
   page("Search", `
     <div class="page-head"><div><h1>Search</h1><p class="lede">${esc(data.total)} match${data.total === 1 ? "" : "es"}${q ? ` for “${esc(q)}”` : ""}.</p></div></div>
     ${filtersHtml(filters, params)}
+    <div class="toggle-row">
+      <label><input type="checkbox" id="include-disabled"${includeDisabled ? " checked" : ""}> Include disabled devices</label>
+    </div>
     ${rows}
   `, "search");
+  document.querySelector("#include-disabled").addEventListener("change", (event) => {
+    const next = new URLSearchParams(params);
+    if (event.target.checked) next.set("disabled", "1");
+    else next.delete("disabled");
+    const text = next.toString();
+    go(`#/search${text ? `?${text}` : ""}`);
+  });
   document.querySelectorAll(".filters select").forEach((select) => {
     select.addEventListener("change", () => {
       const next = new URLSearchParams(params);
@@ -980,17 +1062,65 @@ function warrantyClass(state) {
   return "";
 }
 
+function inventoryPref(key, fallback) {
+  try {
+    const stored = localStorage.getItem(key);
+    if (stored === "1") return true;
+    if (stored === "0") return false;
+  } catch (error) { /* private mode */ }
+  return fallback;
+}
+
+function setInventoryPref(key, value) {
+  try { localStorage.setItem(key, value ? "1" : "0"); } catch (error) { /* private mode */ }
+}
+
+function groupInventoryByArea(items) {
+  const grouped = new Map();
+  const unassigned = [];
+  const byId = new Map(items.map((device) => [device.node_id, device]));
+  const areaFor = (device) => {
+    let current = device;
+    const seen = new Set();
+    while (current && current.parent_id && byId.has(current.parent_id) && !seen.has(current.node_id)) {
+      seen.add(current.node_id);
+      current = byId.get(current.parent_id);
+    }
+    return String((current && current.area) || device.area || "").split(";")[0].trim();
+  };
+  items.forEach((device) => {
+    const area = areaFor(device);
+    if (!area) unassigned.push(device);
+    else {
+      if (!grouped.has(area)) grouped.set(area, []);
+      grouped.get(area).push(device);
+    }
+  });
+  const names = Array.from(grouped.keys()).sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }));
+  const sections = names.map((name) => ({ name, items: grouped.get(name) }));
+  if (unassigned.length) sections.push({ name: "Unassigned", items: unassigned });
+  return sections;
+}
+
 async function renderInventory() {
   const data = await api("api/inventory");
-  const hardware = data.devices.filter((device) => device.present && !device.service);
-  const services = data.devices.filter((device) => device.present && device.service);
+  const showDisabled = inventoryPref("domino-inventory-disabled", false);
+  const groupByArea = inventoryPref("domino-inventory-areas", false);
+  const visible = (device) => showDisabled || !device.disabled;
+  const hardware = data.devices.filter((device) => device.present && !device.service && visible(device));
+  const services = data.devices.filter((device) => device.present && device.service && visible(device));
   const stale = data.devices.filter((device) => !device.present);
   const grouped = hardware.filter((device) => device.kind === "physical_device").length;
   const standalone = hardware.filter((device) => device.kind !== "physical_device").length;
-  const rowHtml = (device) => `
+  const rowHtml = (device, options) => {
+    const opts = options || {};
+    const dismiss = opts.dismiss
+      ? ` <button type="button" class="tool dismiss-stale" data-node-id="${esc(device.node_id)}">Dismiss</button>`
+      : "";
+    return `
     <tr class="${warrantyClass(device.warranty_state)}${device.depth ? " inventory-child" : ""}">
-      <td>${device.depth ? "↳ " : ""}<a href="${itemHref(device.node_id)}">${esc(device.name)}</a>${device.kind === "physical_device" ? ` ${chip("physical_device")}` : ""}${device.present ? "" : " <span class=\"meta\">not in the latest refresh</span>"}</td>
-      <td>${esc(device.area)}</td>
+      <td>${device.depth ? "↳ " : ""}<a href="${itemHref(device.node_id)}">${esc(device.name)}</a>${device.kind === "physical_device" ? ` ${chip("physical_device")}` : ""}${device.disabled ? ` ${statusPill("disabled")}` : ""}${device.present ? "" : " <span class=\"meta\">not in the latest refresh</span>"}${dismiss}</td>
+      ${opts.hideArea ? "" : `<td>${esc(device.area)}</td>`}
       <td>${esc(device.labels)}</td>
       <td>${esc(manufacturerModel(device))}</td>
       <td>${device.warranty_end ? `<span class="badge ${esc(device.warranty_state)}">${esc(device.warranty_end)}</span>` : ""}</td>
@@ -998,12 +1128,24 @@ async function renderInventory() {
       <td class="mono">${esc(device.ip_address)}</td>
       <td class="mono">${esc(device.serial_number)}</td>
     </tr>`;
-  const table = (items, empty) => items.length
-    ? `<div class="table-wrap card"><table>
-        <thead><tr><th>Device</th><th>Area</th><th>Labels</th><th>Model</th><th>Warranty</th><th>Store</th><th>IP</th><th>Serial</th></tr></thead>
-        <tbody>${items.map(rowHtml).join("")}</tbody>
+  };
+  const table = (items, empty, options) => {
+    const opts = options || {};
+    const areaHead = opts.hideArea ? "" : "<th>Area</th>";
+    return items.length
+      ? `<div class="table-wrap card"><table>
+        <thead><tr><th>Device</th>${areaHead}<th>Labels</th><th>Model</th><th>Warranty</th><th>Store</th><th>IP</th><th>Serial</th></tr></thead>
+        <tbody>${items.map((device) => rowHtml(device, opts)).join("")}</tbody>
       </table></div>`
-    : `<p class="empty">${esc(empty)}</p>`;
+      : `<p class="empty">${esc(empty)}</p>`;
+  };
+  const hardwareHtml = groupByArea
+    ? groupInventoryByArea(hardware).map((section) => `
+        <section class="inventory-area">
+          <h2>${esc(section.name)} · ${esc(deviceCountLabel(section.items.length))}</h2>
+          ${table(section.items, "None.", { hideArea: true })}
+        </section>`).join("")
+    : table(hardware, "No physical hardware in this refresh.");
   page("Inventory", `
     <div class="page-head">
       <div>
@@ -1016,13 +1158,22 @@ async function renderInventory() {
         <button type="button" class="tool" id="import-open">Import CSV</button>
       </div>
     </div>
-    ${table(hardware, "No physical hardware in this refresh.")}
+    <div class="toggle-row">
+      <label><input type="checkbox" id="inventory-group-area"${groupByArea ? " checked" : ""}> Group by Area</label>
+      <label><input type="checkbox" id="inventory-disabled"${showDisabled ? " checked" : ""}> Show disabled devices</label>
+    </div>
+    ${hardwareHtml}
     <section class="section inventory-section">
       <h2>Services and software <span class="meta">${esc(services.length)}</span></h2>
-      <p class="meta">Home Assistant services, Supervisor add-ons, and other virtual records. They are left out of the physical-device and warranty counts.</p>
+      <p class="meta">Home Assistant services, Supervisor add-ons, HomeKit bridges, and other virtual records. They are left out of the physical-device and warranty counts.</p>
       ${table(services, "No service or software records.")}
     </section>
-    ${stale.length ? `<section class="section inventory-section"><h2>Not in the latest refresh <span class="meta">${esc(stale.length)}</span></h2>${table(stale, "")}</section>` : ""}
+    ${stale.length ? `<section class="section inventory-section">
+      <h2>Not in the latest refresh · ${esc(deviceCountLabel(stale.length))}</h2>
+      <p class="meta">Devices seen in earlier snapshots that are no longer in Home Assistant.</p>
+      <p class="row-actions"><button type="button" class="tool" id="clear-stale">Clear retired records</button></p>
+      ${table(stale, "", { dismiss: true })}
+    </section>` : ""}
     <section class="section card hidden" id="import-panel">
       <h2>Import</h2>
       <p class="meta">Match a row by node id or by a unique device name. Columns you leave out are kept. A blank cell clears that field.</p>
@@ -1031,9 +1182,46 @@ async function renderInventory() {
       <p id="import-result" class="meta"></p>
     </section>
   `, "inventory");
+  document.querySelector("#inventory-group-area").addEventListener("change", (event) => {
+    setInventoryPref("domino-inventory-areas", event.target.checked);
+    renderInventory();
+  });
+  document.querySelector("#inventory-disabled").addEventListener("change", (event) => {
+    setInventoryPref("domino-inventory-disabled", event.target.checked);
+    renderInventory();
+  });
   document.querySelector("#import-open").addEventListener("click", () => {
     document.querySelector("#import-panel").classList.remove("hidden");
   });
+  document.querySelectorAll(".dismiss-stale").forEach((button) => {
+    button.addEventListener("click", async () => {
+      try {
+        await api("api/inventory/dismiss", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ node_id: button.dataset.nodeId }),
+        });
+        renderInventory();
+      } catch (error) {
+        showError(error.message);
+      }
+    });
+  });
+  const clearStale = document.querySelector("#clear-stale");
+  if (clearStale) {
+    clearStale.addEventListener("click", async () => {
+      try {
+        await api("api/inventory/dismiss", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ all: true }),
+        });
+        renderInventory();
+      } catch (error) {
+        showError(error.message);
+      }
+    });
+  }
   document.querySelector("#import-go").addEventListener("click", async () => {
     const result = document.querySelector("#import-result");
     try {
