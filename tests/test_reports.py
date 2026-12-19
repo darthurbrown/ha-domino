@@ -329,6 +329,11 @@ def test_print_inventory_page_lists_areas_and_hardware(demo_db):
     assert "Living room" in html
     assert "Standalone HA devices" in html
     assert "<thead>" in html
+    assert "area-continued-head" in html
+    assert "Garage · Standalone HA devices (continued)" in html
+    assert "Hall · Standalone HA devices (continued)" in html
+    assert 'class="summary"' not in html
+    assert "1 physical device and" not in html
     assert "Notes" in html
     assert 'class="notes-box"' in html
     assert "Generated" in html

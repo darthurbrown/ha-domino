@@ -33,7 +33,6 @@ def render_report(
             '<article class="report">',
             _header(report, demo_name=demo_name, privacy=privacy),
             _inventory_counts(report),
-            _summary(report.get("summary") or ""),
             *[_inventory_area(area) for area in report.get("areas") or []],
             _notes(),
             "</article>",
@@ -458,8 +457,8 @@ def _inventory_area(area: dict) -> str:
         for item in physical:
             parts.append(_physical_card(item))
     if standalone:
-        parts.append('      <h3>Standalone HA devices</h3>')
-        parts.append(_standalone_table(standalone))
+        parts.append('      <h3 class="standalone-heading">Standalone HA devices</h3>')
+        parts.append(_standalone_table(standalone, area_name=name))
     if not physical and not standalone:
         parts.append('      <p class="empty">None.</p>')
     parts.append("    </section>")
@@ -498,7 +497,7 @@ def _physical_card(item: dict) -> str:
 """
 
 
-def _standalone_table(items: list[dict]) -> str:
+def _standalone_table(items: list[dict], *, area_name: str) -> str:
     rows = []
     for item in items:
         model = " ".join(bit for bit in (item.get("manufacturer") or "", item.get("model") or "") if bit)
@@ -512,9 +511,12 @@ def _standalone_table(items: list[dict]) -> str:
             f"<td>{escape(purchase)}</td>"
             "</tr>"
         )
+    continued = f"{area_name} · Standalone HA devices (continued)"
     return (
         '<table class="inventory-table">'
-        "<thead><tr>"
+        "<thead>"
+        f'<tr class="area-continued-head"><th colspan="4">{escape(continued)}</th></tr>'
+        "<tr>"
         "<th>Device</th><th>Manufacturer / model</th><th>Integration</th><th>Purchase and warranty</th>"
         "</tr></thead>"
         "<tbody>" + "".join(rows) + "</tbody></table>"

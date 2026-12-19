@@ -210,6 +210,17 @@ h3 { font-size: 1rem; margin: 0.8rem 0 0.35rem; }
   border-bottom: 1px solid #111;
 }
 
+.area-continued-head { display: none; }
+
+.area-continued-head th {
+  font-family: var(--serif);
+  font-size: 1rem;
+  font-weight: 650;
+  color: var(--ink);
+  border: 0;
+  padding: 0 0 0.35rem;
+}
+
 .print-footer-source {
   position: absolute;
   width: 1px;
@@ -257,6 +268,20 @@ h3 { font-size: 1rem; margin: 0.8rem 0 0.35rem; }
   tr, .inventory-row {
     break-inside: avoid;
     page-break-inside: avoid;
+  }
+
+  /* Repeat the area name when a table continues, but pull the first
+     fragment up so the start page keeps a single area heading. */
+  .standalone-heading {
+    background: #fff;
+    position: relative;
+    z-index: 2;
+  }
+
+  .area-continued-head { display: table-row; }
+
+  .inventory-table {
+    margin-top: -1.55rem;
   }
 }
 
