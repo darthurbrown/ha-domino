@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- What-if simulator. Add, swap, or upgrade a device or entity and see the affected automations, scripts, scenes, dashboards, and other references, plus the remaps those changes would need. The simulation is read-only.
+- Replacement and upgrade steps can be included. They list the Home Assistant work, what still points at the old entities, and what to remap. Grouped hardware is treated as one physical device.
+
 ## 1.1.3 - 2026-12-19
 
 - Status, type, kind, and other short pill columns shrink to the width of their labels, so the name column keeps the rest of the table and rows stay on one line. Search, Uses, Used by, Everything involved, What breaks, Physical, and warranty lists use the same aligned tables.

@@ -36,6 +36,7 @@ from .queries import (
     nest_inventory,
     node_detail,
 )
+from .whatif import simulate, spec_from_mapping
 
 KIND_LABEL = {
     "device": "Device",
@@ -149,6 +150,144 @@ def impact_report(conn: sqlite3.Connection, node_id: str, *, generated_at: str |
         "continuation_left": _continuation_subject(physical, target or _target_block(conn, root)),
         "continuation_right": "What breaks (continued)",
     }
+
+
+def whatif_report(conn: sqlite3.Connection, spec: dict, *, generated_at: str | None = None) -> dict | None:
+    payload = simulate(conn, spec)
+    if payload is None:
+        return None
+    source = payload.get("source") or payload.get("target") or {}
+    physical = None
+    if source.get("node_id"):
+        physical = _physical_header(conn, source["node_id"], source)
+    target = _target_block(conn, source) if source.get("node_id") else None
+    mapping_rows = []
+    for item in (payload.get("entities") or {}).get("mapping") or []:
+        old = item.get("from") or {}
+        new = item.get("to") or {}
+        mapping_rows.append(
+            {
+                "checkbox": True,
+                "node_id": old.get("node_id") or new.get("node_id") or "",
+                "name": old.get("name") or new.get("name") or "",
+                "display_name": _mapping_label(old, new),
+                "kind": "entity",
+                "kind_label": "Entity",
+                "how": item.get("status") or "",
+                "detail": item.get("reason") or "",
+                "state": "",
+                "present": True,
+            }
+        )
+    remap_rows = [_whatif_remap_row(conn, row) for row in payload.get("needs_remap") or []]
+    survive_rows = [_whatif_remap_row(conn, row) for row in payload.get("survives") or []]
+    sections = [
+        _section("Entity mapping", mapping_rows, note="Suggested old-to-new ids. Nothing here is written to Home Assistant."),
+        _section(
+            "Still points at the old entities",
+            remap_rows,
+            note="These automations, scripts, scenes, dashboards and other references need a remap unless the old entity ids are kept.",
+        ),
+    ]
+    if survive_rows:
+        sections.append(
+            _section(
+                "Survives if the entity ids stay",
+                survive_rows,
+                note="These references can stay when the replacement keeps the old entity ids.",
+            )
+        )
+    affected = payload.get("affected") or {}
+    if affected.get("direct") or affected.get("chain") or affected.get("lost"):
+        sections.append(_section("Goes offline with it", [_lost_row(conn, node) for node in affected.get("lost") or []]))
+        sections.append(_section("Affected directly", [_impact_item(conn, row) for row in affected.get("direct") or []]))
+        sections.append(_section("Further along the chain", [_impact_item(conn, row) for row in affected.get("chain") or []]))
+    if payload.get("steps"):
+        step_rows = []
+        for step in payload["steps"]:
+            step_rows.append(
+                {
+                    "checkbox": True,
+                    "node_id": "",
+                    "name": f"{step.get('n')}. {step.get('title')}",
+                    "display_name": f"{step.get('n')}. {step.get('title')}",
+                    "kind": "step",
+                    "kind_label": "Step",
+                    "how": "",
+                    "detail": step.get("detail") or "",
+                    "state": "",
+                    "present": True,
+                }
+            )
+            for item in step.get("items") or []:
+                step_rows.append(
+                    {
+                        "checkbox": True,
+                        "node_id": item.get("node_id") or "",
+                        "name": item.get("name") or "",
+                        "display_name": item.get("name") or "",
+                        "kind": item.get("kind") or "",
+                        "kind_label": item.get("kind") or "",
+                        "how": "",
+                        "detail": item.get("detail") or "",
+                        "state": "",
+                        "present": True,
+                    }
+                )
+        sections.append(_section("Home Assistant steps", step_rows, note="Work through these in Home Assistant. Domino does not apply them."))
+    stamp = _stamp(conn, generated_at)
+    action = payload.get("action") or "what-if"
+    title = {"add": "What if this device is added", "swap": "What if this device is swapped", "upgrade": "What if this device is upgraded"}.get(
+        action, "What-if"
+    )
+    heading_name = (physical or {}).get("name") or source.get("name") or (payload.get("target") or {}).get("name") or "What-if"
+    return {
+        "kind": "whatif",
+        "title": title,
+        "heading": f"{title}: {heading_name}",
+        "kicker": "Point-in-time what-if report",
+        "hint": "Tick each box with a pen as you work. This simulation does not change Home Assistant.",
+        "summary": payload.get("summary") or "",
+        "generated_at": stamp["generated_at"],
+        "snapshot_at": stamp["snapshot_at"],
+        "ha_version": stamp["ha_version"],
+        "ha_time_zone": stamp["ha_time_zone"],
+        "physical": physical,
+        "target": target,
+        "purchase": None,
+        "subject": None,
+        "sections": sections,
+        "back_hash": "#/whatif",
+        "checkbox": _CHECKLIST,
+        "continuation_left": heading_name,
+        "continuation_right": "What-if (continued)",
+    }
+
+
+def _mapping_label(old: dict, new: dict) -> str:
+    left = old.get("entity_id") or old.get("name") or old.get("node_id") or "—"
+    right = new.get("entity_id") or new.get("name") or new.get("node_id") or "—"
+    if old and new:
+        return f"{left} → {right}"
+    if old:
+        return f"{left} → no match"
+    return f"new {right}"
+
+
+def _whatif_remap_row(conn: sqlite3.Connection, row: dict) -> dict:
+    node = _enrich_node(conn, row.get("node") or {})
+    item = _plain_row(node, how=row.get("rel_label") or row.get("rel") or "")
+    old = row.get("old_entity") or {}
+    new = row.get("new_entity") or {}
+    bits = [
+        old.get("entity_id") or old.get("name") or "",
+        ("→ " + (new.get("entity_id") or new.get("name") or "")) if new else "",
+        row.get("reason") or "",
+        row.get("detail") or "",
+    ]
+    item["detail"] = " · ".join(bit for bit in bits if bit)
+    item["confidence"] = row.get("confidence") or ""
+    return item
 
 
 def loop_report(conn: sqlite3.Connection, loop_id: str, *, generated_at: str | None = None) -> dict | None:

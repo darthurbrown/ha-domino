@@ -30,9 +30,13 @@ IP addresses, MAC addresses and serial numbers are shown by default. Turn on **S
 
 A physical device is one piece of hardware. Home Assistant sometimes stores that hardware as more than one device record, for example a television on a local integration and again through HomeKit. Domino suggests a group when those records share a MAC address or another hardware identifier from the device registry. Open **Physical** to accept or dismiss a suggestion, or link records yourself. What breaks on the physical device, or on one of its HA records, shows the combined blast radius.
 
+## What-if
+
+**What-if** simulates adding, swapping, or upgrading a device or its entities. It shows the entity mapping, the automations, scripts, scenes, dashboards and other references that would be affected, and what would need remapping. Include Home Assistant replacement steps to get a checklist for the physical device, including grouped HA records, what still points at the old entities, and what to remap. The simulation does not change Home Assistant.
+
 ## Print / Save as PDF
 
-On What breaks, an item page, a loop, or the loops list, **Print / Save as PDF** opens a point-in-time report. The header has the generated time and the map snapshot time. If the target is a physical device, or belongs to one, that hardware is at the top with its area, manufacturer, model, grouped HA records and purchase notes. Affected rows have a tick box so you can cross them off on paper. Generic names such as Battery keep the parent device beside them. A notes box is at the bottom. The printable page is landscape, black on white, and does not include the sidebar, search or action buttons. It is a page of its own, so printing works inside the Home Assistant Ingress frame. Use the browser dialog to print or to save as PDF.
+On What breaks, What-if, an item page, a loop, or the loops list, **Print / Save as PDF** opens a point-in-time report. The header has the generated time and the map snapshot time. If the target is a physical device, or belongs to one, that hardware is at the top with its area, manufacturer, model, grouped HA records and purchase notes. Affected rows have a tick box so you can cross them off on paper. Generic names such as Battery keep the parent device beside them. A notes box is at the bottom. The printable page is landscape, black on white, and does not include the sidebar, search or action buttons. It is a page of its own, so printing works inside the Home Assistant Ingress frame. Use the browser dialog to print or to save as PDF.
 
 If printing does not open inside the Home Assistant Companion App, open Domino in a regular browser (Safari, Chrome, or Firefox) to print or save as PDF.
 

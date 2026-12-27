@@ -52,7 +52,8 @@ from .queries import (
     resolve_node_id,
     search,
 )
-from .reports import impact_report, inventory_report, loop_report, loops_report
+from .reports import impact_report, inventory_report, loop_report, loops_report, whatif_report
+from .whatif import WhatIfError, simulate, spec_from_mapping
 
 log = logging.getLogger("domino")
 
@@ -200,6 +201,43 @@ def create_app(
         result["root"]["ha_path"] = ha_path(result["root"]["kind"], result["root"]["domain"], result["root"]["attrs"])
         return _present(result, privacy)
 
+    @app.get("/api/whatif")
+    def whatif_route(
+        action: str = "",
+        source: str = "",
+        target: str = "",
+        area: str = "",
+        name: str = "",
+        entities: str = "",
+        map: str = "",
+        keep_ids: str = "",
+        steps: str = "",
+    ):
+        return _whatif_response(
+            db,
+            {
+                "action": action,
+                "source": source,
+                "target": target,
+                "area": area,
+                "name": name,
+                "entities": entities,
+                "map": map,
+                "keep_ids": keep_ids,
+                "steps": steps,
+            },
+        )
+
+    @app.post("/api/whatif")
+    async def whatif_post(request: Request):
+        try:
+            body = await request.json()
+        except Exception:
+            return JSONResponse({"error": "JSON body is required"}, status_code=400)
+        if not isinstance(body, dict):
+            return JSONResponse({"error": "JSON body is required"}, status_code=400)
+        return _whatif_response(db, body)
+
     @app.get("/api/involved")
     def involved_route(id: str):
         privacy = _privacy(db)
@@ -232,6 +270,46 @@ def create_app(
     def report_inventory_route():
         return _present(_read(db, inventory_report), _privacy(db))
 
+    @app.get("/api/report/whatif")
+    def report_whatif_route(
+        action: str = "",
+        source: str = "",
+        target: str = "",
+        area: str = "",
+        name: str = "",
+        entities: str = "",
+        map: str = "",
+        keep_ids: str = "",
+        steps: str = "",
+    ):
+        privacy = _privacy(db)
+
+        def run(conn):
+            spec = _whatif_spec(
+                conn,
+                {
+                    "action": action,
+                    "source": source,
+                    "target": target,
+                    "area": area,
+                    "name": name,
+                    "entities": entities,
+                    "map": map,
+                    "keep_ids": keep_ids,
+                    "steps": steps,
+                },
+                privacy,
+            )
+            return whatif_report(conn, spec)
+
+        try:
+            result = _read(db, run)
+        except WhatIfError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+        if result is None:
+            return JSONResponse({"error": "Not found"}, status_code=404)
+        return _present(result, privacy)
+
     @app.get("/print/impact", response_class=HTMLResponse)
     def print_impact_route(request: Request, id: str):
         return _print_page(request, db, dev, mode, lambda conn: impact_report(conn, _resolve_print_id(conn, db, id)))
@@ -247,6 +325,44 @@ def create_app(
     @app.get("/print/inventory", response_class=HTMLResponse)
     def print_inventory_route(request: Request):
         return _print_page(request, db, dev, mode, inventory_report)
+
+    @app.get("/print/whatif", response_class=HTMLResponse)
+    def print_whatif_route(
+        request: Request,
+        action: str = "",
+        source: str = "",
+        target: str = "",
+        area: str = "",
+        name: str = "",
+        entities: str = "",
+        map: str = "",
+        keep_ids: str = "",
+        steps: str = "",
+    ):
+        privacy = _privacy(db)
+
+        def builder(conn):
+            spec = _whatif_spec(
+                conn,
+                {
+                    "action": action,
+                    "source": source,
+                    "target": target,
+                    "area": area,
+                    "name": name,
+                    "entities": entities,
+                    "map": map,
+                    "keep_ids": keep_ids,
+                    "steps": steps,
+                },
+                privacy,
+            )
+            return whatif_report(conn, spec)
+
+        try:
+            return _print_page(request, db, dev, mode, builder)
+        except WhatIfError:
+            return _print_page(request, db, dev, mode, lambda conn: None)
 
     @app.get("/print/footer.css")
     def print_footer_css_route(generated: str = "", left: str = "", right: str = ""):
@@ -541,6 +657,34 @@ def create_app(
 
     app.mount("/static", StaticFiles(directory=WEB_DIR / "static"), name="static")
     return app
+
+
+def _whatif_spec(conn, payload: dict, privacy: bool) -> dict:
+    spec = spec_from_mapping(payload)
+    if privacy:
+        if spec["source"]:
+            spec["source"] = resolve_node_id(conn, spec["source"])
+        if spec["target"]:
+            spec["target"] = resolve_node_id(conn, spec["target"])
+        if spec["area"]:
+            spec["area"] = resolve_node_id(conn, spec["area"])
+    return spec
+
+
+def _whatif_response(db: Database, payload: dict):
+    privacy = _privacy(db)
+
+    def run(conn):
+        spec = _whatif_spec(conn, payload, privacy)
+        return simulate(conn, spec)
+
+    try:
+        result = _read(db, run)
+    except WhatIfError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    if result is None:
+        return JSONResponse({"error": "Not found"}, status_code=404)
+    return _present(result, privacy)
 
 
 def _read(db: Database, fn):

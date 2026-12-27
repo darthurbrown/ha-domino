@@ -1,0 +1,979 @@
+"""What-if simulation: add, swap, or upgrade a device without changing Home Assistant.
+
+The walk reuses the stored graph and the existing impact blast radius. Nothing
+here writes nodes, edges, snapshots, or Home Assistant configuration.
+Physical-device grouping is applied when the subject is hardware, so a swap
+or upgrade covers every HA record for that piece of equipment.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import sqlite3
+from collections import defaultdict
+
+from .display import present_name
+from .physical import (
+    PHYSICAL_KIND,
+    group_detail,
+    members_of,
+    parent_device,
+    physical_id_for,
+)
+from .queries import impact
+from .rels import CONFIDENCE_LABELS, rel_label
+
+ACTIONS = frozenset({"add", "swap", "upgrade"})
+_ENTITY_KINDS = frozenset({"entity", "helper", "automation", "script", "scene"})
+_HARDWARE_KINDS = frozenset({"device", PHYSICAL_KIND})
+_SUBJECT_KINDS = _HARDWARE_KINDS | _ENTITY_KINDS
+_REMAP_KINDS = (
+    "automation",
+    "script",
+    "scene",
+    "helper",
+    "dashboard",
+    "view",
+    "entity",
+    "device",
+    "physical_device",
+)
+_SLUG = re.compile(r"[^a-z0-9]+")
+_TRUE = frozenset({"1", "true", "yes", "on"})
+
+
+class WhatIfError(ValueError):
+    pass
+
+
+def parse_flag(value, default: bool = False) -> bool:
+    if value is None or value == "":
+        return default
+    if isinstance(value, bool):
+        return value
+    return str(value).strip().lower() in _TRUE
+
+
+def parse_entity_map(raw) -> dict[str, str]:
+    """Accept a dict or a comma-separated old=new list."""
+    found: dict[str, str] = {}
+    if raw is None or raw == "":
+        return found
+    if isinstance(raw, dict):
+        items = raw.items()
+    elif isinstance(raw, str):
+        items = []
+        for part in raw.split(","):
+            if not part.strip():
+                continue
+            if "=" not in part:
+                raise WhatIfError("Entity maps use old=new pairs")
+            old, new = part.split("=", 1)
+            items.append((old, new))
+    else:
+        raise WhatIfError("entity_map must be an object or old=new pairs")
+    for old, new in items:
+        source = _normalize_entity_id(old)
+        target = _normalize_entity_id(new) if str(new or "").strip() else ""
+        if source:
+            found[source] = target
+    return found
+
+
+def parse_entity_list(raw) -> list[str]:
+    if raw is None or raw == "":
+        return []
+    if isinstance(raw, str):
+        parts = [item.strip() for item in re.split(r"[\s,]+", raw) if item.strip()]
+    elif isinstance(raw, list):
+        parts = [str(item).strip() for item in raw if str(item).strip()]
+    else:
+        raise WhatIfError("entities must be a list or a comma-separated string")
+    found = []
+    for item in parts:
+        entity_id = _normalize_entity_id(item)
+        if entity_id and entity_id not in found:
+            found.append(entity_id)
+    return found
+
+
+def spec_from_mapping(data: dict | None) -> dict:
+    payload = data or {}
+    action = str(payload.get("action") or "").strip().lower()
+    if action not in ACTIONS:
+        raise WhatIfError("Action must be add, swap, or upgrade")
+    keep_default = action == "upgrade"
+    return {
+        "action": action,
+        "source": str(payload.get("source") or payload.get("id") or "").strip(),
+        "target": str(payload.get("target") or "").strip(),
+        "area": str(payload.get("area") or "").strip(),
+        "name": str(payload.get("name") or "").strip(),
+        "entities": parse_entity_list(payload.get("entities")),
+        "entity_map": parse_entity_map(payload.get("entity_map") or payload.get("map")),
+        "keep_ids": parse_flag(payload.get("keep_ids"), default=keep_default),
+        "steps": parse_flag(payload.get("steps"), default=False),
+    }
+
+
+def simulate(conn: sqlite3.Connection, spec: dict) -> dict | None:
+    """Run a read-only what-if. Returns None when a named source or target is missing."""
+    action = spec["action"]
+    if action == "add":
+        return _simulate_add(conn, spec)
+    return _simulate_replace(conn, spec)
+
+
+def _simulate_replace(conn: sqlite3.Connection, spec: dict) -> dict | None:
+    action = spec["action"]
+    source_id = spec["source"]
+    if not source_id:
+        raise WhatIfError("Choose the device or entity to swap or upgrade")
+    source = _load_subject(conn, source_id)
+    if source is None:
+        return None
+    target = None
+    if spec["target"]:
+        target = _load_subject(conn, spec["target"], lift_hardware=True)
+        if target is None:
+            return None
+        if target["node_id"] == source["node_id"]:
+            raise WhatIfError("The replacement must be a different device or entity")
+    source_entities = _entities_for_subject(conn, source)
+    target_entities = _entities_for_subject(conn, target) if target else []
+    hypothetical = [_hypothetical_entity(entity_id) for entity_id in spec["entities"]]
+    if hypothetical and not target_entities:
+        target_entities = hypothetical
+    mapping = _build_mapping(
+        source_entities,
+        target_entities,
+        overrides=spec["entity_map"],
+        keep_ids=spec["keep_ids"] and action == "upgrade",
+    )
+    blast = impact(conn, source["node_id"])
+    remap = _remap_rows(conn, source_entities, mapping, keep_ids=spec["keep_ids"] and action == "upgrade")
+    groups = _group_remap(remap)
+    needs = [row for row in remap if row["needs_remap"]]
+    survives = [row for row in remap if not row["needs_remap"]]
+    summary = _replace_summary(action, source, target, mapping, needs, survives, spec["keep_ids"])
+    payload = {
+        "action": action,
+        "simulation": True,
+        "read_only": True,
+        "summary": summary,
+        "source": source,
+        "target": target,
+        "requested": source.get("requested") or source,
+        "physical": source.get("physical"),
+        "keep_ids": bool(spec["keep_ids"] and action == "upgrade"),
+        "entities": {
+            "source": source_entities,
+            "target": target_entities,
+            "mapping": mapping,
+        },
+        "affected": {
+            "lost": (blast or {}).get("lost") or [],
+            "direct": (blast or {}).get("direct") or [],
+            "chain": (blast or {}).get("chain") or [],
+            "links": (blast or {}).get("links") or [],
+            "summary": (blast or {}).get("summary") or "",
+        },
+        "remap": remap,
+        "remap_groups": groups,
+        "needs_remap": needs,
+        "survives": survives,
+        "include": [],
+        "notes": [
+            "This is a simulation. Domino does not change Home Assistant.",
+            "What breaks still shows the blast radius if the current device goes away.",
+        ],
+        "steps": None,
+    }
+    if spec["steps"]:
+        payload["steps"] = _replacement_steps(payload)
+    return payload
+
+
+def _simulate_add(conn: sqlite3.Connection, spec: dict) -> dict | None:
+    similar = None
+    if spec["source"]:
+        similar = _load_subject(conn, spec["source"])
+        if similar is None:
+            return None
+    area = _load_area(conn, spec["area"]) if spec["area"] else None
+    if spec["area"] and area is None:
+        return None
+    if area is None and similar is not None:
+        area = _area_of(conn, similar)
+    name = spec["name"] or (f"New {similar['name']}" if similar else "")
+    if not name and not spec["entities"] and similar is None:
+        raise WhatIfError("Name the new device, copy a similar one, or list its entities")
+    if not name:
+        name = "New device"
+    new_entities = [_hypothetical_entity(entity_id) for entity_id in spec["entities"]]
+    if not new_entities and similar is not None:
+        new_entities = _copied_entities(conn, similar, name)
+    include = _include_candidates(conn, new_entities, area, similar)
+    remap = []
+    for item in include:
+        remap.append(
+            {
+                "node": item["node"],
+                "rel": item.get("rel") or "",
+                "rel_label": item.get("rel_label") or "Would need the new entity",
+                "confidence": item.get("confidence") or "explicit",
+                "confidence_label": item.get("confidence_label") or "Explicit",
+                "where_found": item.get("where_found") or "",
+                "detail": item.get("detail") or "",
+                "old_entity": item.get("similar_entity"),
+                "new_entity": item.get("new_entity"),
+                "needs_remap": True,
+                "reason": "Nothing points at the new entity yet. Add it here if this item should use the new device.",
+            }
+        )
+    summary = _add_summary(name, area, new_entities, include)
+    payload = {
+        "action": "add",
+        "simulation": True,
+        "read_only": True,
+        "summary": summary,
+        "source": similar,
+        "target": {
+            "node_id": "",
+            "kind": "device",
+            "name": name,
+            "domain": "",
+            "platform": "",
+            "state_summary": "",
+            "present": False,
+            "hypothetical": True,
+        },
+        "requested": similar,
+        "physical": (similar or {}).get("physical"),
+        "area": area,
+        "keep_ids": False,
+        "entities": {
+            "source": _entities_for_subject(conn, similar) if similar else [],
+            "target": new_entities,
+            "mapping": [
+                {
+                    "from": None,
+                    "to": entity,
+                    "status": "new",
+                    "reason": "This entity is not on the map yet.",
+                }
+                for entity in new_entities
+            ],
+        },
+        "affected": {"lost": [], "direct": [], "chain": [], "links": [], "summary": ""},
+        "remap": remap,
+        "remap_groups": _group_remap(remap),
+        "needs_remap": remap,
+        "survives": [],
+        "include": include,
+        "notes": [
+            "This is a simulation. Domino does not change Home Assistant.",
+            "Adding a device does not rewrite automations. Existing items keep using the entities they already name.",
+        ],
+        "steps": None,
+    }
+    if spec["steps"]:
+        payload["steps"] = _add_steps(payload)
+    return payload
+
+
+def _load_subject(conn: sqlite3.Connection, node_id: str, *, lift_hardware: bool = True) -> dict | None:
+    node = _node(conn, node_id)
+    if node is None:
+        return None
+    if node["kind"] not in _SUBJECT_KINDS:
+        raise WhatIfError("Choose a device, physical device, or entity")
+    requested = _brief(node)
+    physical_id = physical_id_for(conn, node_id)
+    physical = group_detail(conn, physical_id) if physical_id else None
+    root = node
+    if lift_hardware and physical_id and node["kind"] in _HARDWARE_KINDS:
+        grouped = _node(conn, physical_id)
+        if grouped is not None:
+            root = grouped
+    brief = _brief(root)
+    brief["requested"] = requested
+    brief["physical"] = physical
+    brief["area"] = _area_of(conn, brief)
+    parent = parent_device(conn, root["node_id"] if root["kind"] not in _ENTITY_KINDS else node_id)
+    if parent and root["kind"] in _ENTITY_KINDS:
+        brief["device_name"] = parent.get("name") or ""
+        brief["device_id"] = parent.get("node_id") or ""
+    return brief
+
+
+def _entities_for_subject(conn: sqlite3.Connection, subject: dict | None) -> list[dict]:
+    if not subject:
+        return []
+    if subject.get("hypothetical"):
+        return []
+    kind = subject["kind"]
+    node_id = subject["node_id"]
+    if kind in _ENTITY_KINDS:
+        node = _node(conn, node_id)
+        return [_entity_brief(conn, node)] if node else []
+    device_ids: list[str] = []
+    if kind == PHYSICAL_KIND:
+        device_ids = members_of(conn, node_id)
+    elif kind == "device":
+        physical_id = physical_id_for(conn, node_id)
+        device_ids = members_of(conn, physical_id) if physical_id else [node_id]
+    found = []
+    seen = set()
+    for device_id in device_ids:
+        for row in conn.execute(
+            "SELECT src FROM edges WHERE dst = ? AND rel = 'belongs_to_device' ORDER BY src",
+            (device_id,),
+        ):
+            entity = _node(conn, row["src"])
+            if entity is None or entity["node_id"] in seen:
+                continue
+            seen.add(entity["node_id"])
+            found.append(_entity_brief(conn, entity))
+    found.sort(key=lambda item: ((item.get("domain") or ""), (item.get("name") or "").lower()))
+    return found
+
+
+def _build_mapping(
+    source_entities: list[dict],
+    target_entities: list[dict],
+    *,
+    overrides: dict[str, str],
+    keep_ids: bool,
+) -> list[dict]:
+    target_by_id = {item["node_id"]: item for item in target_entities}
+    unused = {item["node_id"] for item in target_entities}
+    mapping = []
+    claimed_sources = set()
+
+    def take(source: dict, target: dict | None, status: str, reason: str) -> None:
+        claimed_sources.add(source["node_id"])
+        if target is not None:
+            unused.discard(target["node_id"])
+        mapping.append({"from": source, "to": target, "status": status, "reason": reason})
+
+    for source in source_entities:
+        override = overrides.get(source["node_id"]) or overrides.get(_bare_entity(source["node_id"]))
+        if override:
+            target = target_by_id.get(override) or _hypothetical_entity(override)
+            take(source, target, "mapped", "Mapped by hand.")
+    if keep_ids:
+        for source in source_entities:
+            if source["node_id"] in claimed_sources:
+                continue
+            target = target_by_id.get(source["node_id"])
+            if target is not None:
+                take(source, target, "keep", "The replacement already has this entity id.")
+            elif not target_entities:
+                take(
+                    source,
+                    source,
+                    "keep",
+                    "Upgrade keeps this entity id unless Home Assistant assigns a new one.",
+                )
+    for source in source_entities:
+        if source["node_id"] in claimed_sources:
+            continue
+        match = _best_target(source, [target_by_id[item] for item in unused if item in target_by_id])
+        if match is not None:
+            take(source, match, "mapped", _map_reason(source, match))
+    for source in source_entities:
+        if source["node_id"] in claimed_sources:
+            continue
+        take(source, None, "unmapped", "No matching entity on the replacement. Remap or retire references to this id.")
+    for target_id in sorted(unused):
+        target = target_by_id[target_id]
+        mapping.append(
+            {
+                "from": None,
+                "to": target,
+                "status": "new",
+                "reason": "The replacement has this entity, and nothing on the old device maps to it.",
+            }
+        )
+    mapping.sort(key=_mapping_sort)
+    return mapping
+
+
+def _best_target(source: dict, candidates: list[dict]) -> dict | None:
+    if not candidates:
+        return None
+    source_key = _match_key(source)
+    exact = [item for item in candidates if _match_key(item) == source_key and source_key[1]]
+    if len(exact) == 1:
+        return exact[0]
+    domain_only = [item for item in candidates if item.get("domain") == source.get("domain")]
+    if len(domain_only) == 1:
+        return domain_only[0]
+    same_object = [
+        item
+        for item in candidates
+        if _object_id(item["node_id"]) == _object_id(source["node_id"])
+    ]
+    if len(same_object) == 1:
+        return same_object[0]
+    return None
+
+
+def _map_reason(source: dict, target: dict) -> str:
+    if _match_key(source) == _match_key(target) and _match_key(source)[1]:
+        return "Same domain and device class."
+    if source.get("domain") == target.get("domain"):
+        return "Same domain, and it is the only remaining match."
+    return "Closest remaining entity on the replacement."
+
+
+def _remap_rows(
+    conn: sqlite3.Connection,
+    source_entities: list[dict],
+    mapping: list[dict],
+    *,
+    keep_ids: bool,
+) -> list[dict]:
+    mapped = {}
+    for item in mapping:
+        source = item.get("from")
+        if source:
+            mapped[source["node_id"]] = item
+    rows = []
+    seen = set()
+    for entity in source_entities:
+        plan = mapped.get(entity["node_id"]) or {}
+        target = plan.get("to")
+        status = plan.get("status") or "unmapped"
+        same_id = bool(target and target.get("node_id") == entity["node_id"])
+        survives = keep_ids and (status == "keep" or same_id)
+        for dep in _dependers(conn, entity["node_id"]):
+            key = (dep["node"]["node_id"], entity["node_id"], dep["rel"])
+            if key in seen:
+                continue
+            seen.add(key)
+            needs = not survives
+            if survives:
+                reason = "This reference can stay if the entity id is kept."
+            elif target:
+                reason = f"Change {_bare_entity(entity['node_id'])} to {_bare_entity(target['node_id'])}."
+            else:
+                reason = f"{_bare_entity(entity['node_id'])} has no replacement entity. Update or remove this reference."
+            rows.append(
+                {
+                    "node": dep["node"],
+                    "rel": dep["rel"],
+                    "rel_label": dep["rel_label"],
+                    "confidence": dep["confidence"],
+                    "confidence_label": dep["confidence_label"],
+                    "where_found": dep["where_found"],
+                    "detail": dep["detail"],
+                    "old_entity": entity,
+                    "new_entity": target,
+                    "needs_remap": needs,
+                    "reason": reason,
+                }
+            )
+    rows.sort(
+        key=lambda item: (
+            0 if item["needs_remap"] else 1,
+            _kind_rank(item["node"]["kind"]),
+            (item["node"]["name"] or "").lower(),
+            (item["old_entity"] or {}).get("name") or "",
+        )
+    )
+    return rows
+
+
+def _dependers(conn: sqlite3.Connection, entity_id: str) -> list[dict]:
+    found = []
+    for row in conn.execute(
+        """
+        SELECT depender, rel, confidence, where_found, detail
+        FROM depends
+        WHERE dependency = ? AND rel != 'navigates_to'
+        """,
+        (entity_id,),
+    ):
+        node = _node(conn, row["depender"])
+        if node is None or node["kind"] == "dynamic":
+            continue
+        confidence = row["confidence"] or "explicit"
+        brief = _brief(node)
+        parent = parent_device(conn, node["node_id"])
+        if parent and brief["kind"] in _ENTITY_KINDS:
+            brief["device_name"] = parent.get("name") or ""
+            brief["device_id"] = parent.get("node_id") or ""
+        found.append(
+            {
+                "node": brief,
+                "rel": row["rel"],
+                "rel_label": rel_label(row["rel"]),
+                "confidence": confidence,
+                "confidence_label": CONFIDENCE_LABELS.get(confidence, confidence),
+                "where_found": row["where_found"] or "",
+                "detail": row["detail"] or "",
+            }
+        )
+    return found
+
+
+def _include_candidates(
+    conn: sqlite3.Connection,
+    new_entities: list[dict],
+    area: dict | None,
+    similar: dict | None,
+) -> list[dict]:
+    similar_entities = _entities_for_subject(conn, similar) if similar else []
+    if not similar_entities and area is not None:
+        similar_entities = _entities_in_area(conn, area["node_id"], {item.get("domain") for item in new_entities})
+    if not similar_entities:
+        domains = {item.get("domain") for item in new_entities if item.get("domain")}
+        similar_entities = _entities_with_domains(conn, domains)
+    new_by_domain: dict[str, list[dict]] = defaultdict(list)
+    for entity in new_entities:
+        new_by_domain[entity.get("domain") or ""].append(entity)
+    found = []
+    seen = set()
+    for entity in similar_entities:
+        replacement = (new_by_domain.get(entity.get("domain") or "") or [None])[0]
+        for dep in _dependers(conn, entity["node_id"]):
+            key = (dep["node"]["node_id"], entity["node_id"])
+            if key in seen:
+                continue
+            seen.add(key)
+            item = dict(dep)
+            item["similar_entity"] = entity
+            item["new_entity"] = replacement
+            item["detail"] = item.get("detail") or f"Uses {_bare_entity(entity['node_id'])}"
+            found.append(item)
+    found.sort(key=lambda item: (_kind_rank(item["node"]["kind"]), (item["node"]["name"] or "").lower()))
+    return found
+
+
+def _replacement_steps(payload: dict) -> list[dict]:
+    source = payload["source"]
+    physical = payload.get("physical")
+    hardware = (physical or {}).get("name") or source["name"]
+    members = (physical or {}).get("members") or []
+    entities = payload["entities"]["source"]
+    needs = payload["needs_remap"]
+    survives = payload["survives"]
+    action = payload["action"]
+    verb = "upgrade" if action == "upgrade" else "replace"
+    steps = [
+        {
+            "n": 1,
+            "title": f"Record the current entity ids on {hardware}",
+            "detail": (
+                "Write these ids down before Home Assistant changes them. "
+                + (
+                    f"This physical device has {len(members)} HA device records."
+                    if members
+                    else "This is one HA device record."
+                )
+            ),
+            "items": [_step_entity(entity) for entity in entities],
+        },
+        {
+            "n": 2,
+            "title": f"Add the new hardware in Home Assistant, then {verb} {hardware}",
+            "detail": "Leave the old device in place until the new entities exist, unless you plan to reuse the old entity ids.",
+            "items": [_step_member(member) for member in members] or [_step_node(source)],
+        },
+    ]
+    if payload.get("keep_ids"):
+        steps.append(
+            {
+                "n": 3,
+                "title": "Keep the old entity ids if automations should stay unchanged",
+                "detail": (
+                    "Remove or disable the old device first so the ids are free, then rename each new entity "
+                    "to the id it replaces. Skip this when the new hardware should keep its own ids."
+                ),
+                "items": [
+                    {
+                        "name": _bare_entity((item.get("from") or {}).get("node_id") or ""),
+                        "detail": (item.get("to") or {}).get("name") or "Keep this id",
+                    }
+                    for item in payload["entities"]["mapping"]
+                    if item.get("from")
+                ],
+            }
+        )
+        next_n = 4
+    else:
+        next_n = 3
+    steps.append(
+        {
+            "n": next_n,
+            "title": "Remap everything that still points at the old entities",
+            "detail": (
+                "These automations, scripts, scenes, dashboards and other references still name the old ids."
+                if needs
+                else "Nothing recorded currently points at the old entities."
+            ),
+            "items": [_step_remap(row) for row in needs],
+        }
+    )
+    if survives:
+        steps.append(
+            {
+                "n": next_n + 1,
+                "title": "References that survive if the entity ids stay the same",
+                "detail": "Check these after the rename. They do not need an edit when the old ids are kept.",
+                "items": [_step_remap(row) for row in survives],
+            }
+        )
+        next_n += 1
+    steps.append(
+        {
+            "n": next_n + 1,
+            "title": f"Remove the old {hardware} from Home Assistant",
+            "detail": "Delete each old HA device record for this hardware after the remaps are done.",
+            "items": [_step_member(member) for member in members] or [_step_node(source)],
+        }
+    )
+    steps.append(
+        {
+            "n": next_n + 2,
+            "title": "Refresh Domino and confirm nothing still points at a missing entity",
+            "detail": "The map is a snapshot. Refresh after the Home Assistant edits, then open What breaks on the new device.",
+            "items": [],
+        }
+    )
+    return steps
+
+
+def _add_steps(payload: dict) -> list[dict]:
+    name = (payload.get("target") or {}).get("name") or "the new device"
+    area = payload.get("area")
+    include = payload.get("include") or []
+    entities = payload["entities"]["target"]
+    steps = [
+        {
+            "n": 1,
+            "title": f"Add {name} in Home Assistant",
+            "detail": (
+                f"Put it in {area['name']}."
+                if area
+                else "Assign an area after the device appears so dashboards and automations can find it."
+            ),
+            "items": [],
+        },
+        {
+            "n": 2,
+            "title": "Note the entity ids Home Assistant assigns",
+            "detail": "The ids below are the ones this simulation used. Rename them in Home Assistant if you need different ids.",
+            "items": [_step_entity(entity) for entity in entities],
+        },
+        {
+            "n": 3,
+            "title": "Add the new entities wherever the similar device is already used",
+            "detail": (
+                "These items currently use a similar entity. They will not pick up the new device on their own."
+                if include
+                else "Nothing recorded uses a similar entity yet."
+            ),
+            "items": [_step_remap(row) for row in payload.get("remap") or []],
+        },
+        {
+            "n": 4,
+            "title": "Refresh Domino",
+            "detail": "After the device is in Home Assistant, refresh the map and open the new device.",
+            "items": [],
+        },
+    ]
+    return steps
+
+
+def _replace_summary(action, source, target, mapping, needs, survives, keep_ids) -> str:
+    verb = "Upgrading" if action == "upgrade" else "Swapping"
+    subject = source["name"]
+    dest = f" to {target['name']}" if target else ""
+    current = sum(1 for item in mapping if item.get("from"))
+    mapped = sum(1 for item in mapping if item.get("from") and item.get("to") and item["status"] != "new")
+    unmapped = sum(1 for item in mapping if item.get("from") and not item.get("to"))
+    sentences = []
+    if mapped:
+        sentences.append(
+            f"{verb} {subject}{dest} would touch {mapped} mapped entit{'y' if mapped == 1 else 'ies'}."
+        )
+    else:
+        sentences.append(
+            f"{verb} {subject}{dest} would replace {current} current entit{'y' if current == 1 else 'ies'}."
+        )
+    if unmapped:
+        sentences.append(f"{unmapped} old entit{'y has' if unmapped == 1 else 'ies have'} no match.")
+    if needs:
+        sentences.append(f"{len(needs)} reference{'s' if len(needs) != 1 else ''} still need remapping.")
+    elif keep_ids and action == "upgrade":
+        sentences.append("Recorded references can stay if the entity ids are kept.")
+    else:
+        sentences.append("Nothing recorded currently points at the old entities.")
+    if survives and not (keep_ids and action == "upgrade" and not needs):
+        sentences.append(
+            f"{len(survives)} reference{'s' if len(survives) != 1 else ''} survive if the ids stay."
+        )
+    return " ".join(sentences)
+
+
+def _add_summary(name, area, entities, include) -> str:
+    where = f" in {area['name']}" if area else ""
+    entity_bit = f"{len(entities)} entit{'y' if len(entities) == 1 else 'ies'}" if entities else "no entities yet"
+    if include:
+        return (
+            f"Adding {name}{where} would introduce {entity_bit}. "
+            f"{len(include)} existing reference{'s' if len(include) != 1 else ''} use a similar entity and would need the new ids if they should include it."
+        )
+    return f"Adding {name}{where} would introduce {entity_bit}. Nothing recorded currently uses a similar entity."
+
+
+def _group_remap(rows: list[dict]) -> dict[str, list[dict]]:
+    groups: dict[str, list[dict]] = {kind: [] for kind in _REMAP_KINDS}
+    extra: dict[str, list[dict]] = defaultdict(list)
+    for row in rows:
+        kind = (row.get("node") or {}).get("kind") or "entity"
+        if kind in groups:
+            groups[kind].append(row)
+        else:
+            extra[kind].append(row)
+    payload = {kind: items for kind, items in groups.items() if items}
+    payload.update({kind: items for kind, items in extra.items() if items})
+    return payload
+
+
+def _copied_entities(conn: sqlite3.Connection, similar: dict, name: str) -> list[dict]:
+    slug = _slug(name) or "new_device"
+    copied = []
+    used = set()
+    for entity in _entities_for_subject(conn, similar):
+        domain = entity.get("domain") or "sensor"
+        object_id = _object_id(entity["node_id"])
+        suffix = object_id
+        if object_id.startswith(slug):
+            candidate = object_id
+        else:
+            candidate = f"{slug}_{object_id}" if object_id else slug
+        entity_id = f"entity:{domain}.{candidate}"
+        n = 2
+        while entity_id in used:
+            entity_id = f"entity:{domain}.{candidate}_{n}"
+            n += 1
+        used.add(entity_id)
+        copied.append(
+            {
+                "node_id": entity_id,
+                "kind": entity.get("kind") or "entity",
+                "name": entity.get("name") or candidate,
+                "domain": domain,
+                "platform": "",
+                "state_summary": "",
+                "present": False,
+                "device_class": entity.get("device_class") or "",
+                "hypothetical": True,
+                "entity_id": f"{domain}.{candidate}",
+            }
+        )
+    return copied
+
+
+def _hypothetical_entity(entity_id: str) -> dict:
+    node_id = _normalize_entity_id(entity_id)
+    bare = _bare_entity(node_id)
+    domain = bare.split(".", 1)[0] if "." in bare else ""
+    return {
+        "node_id": node_id,
+        "kind": "entity",
+        "name": bare,
+        "domain": domain,
+        "platform": "",
+        "state_summary": "",
+        "present": False,
+        "device_class": "",
+        "hypothetical": True,
+        "entity_id": bare,
+    }
+
+
+def _entities_in_area(conn, area_id: str, domains: set[str | None]) -> list[dict]:
+    wanted = {item for item in domains if item}
+    found = []
+    for row in conn.execute("SELECT src FROM edges WHERE dst = ? AND rel = 'in_area'", (area_id,)):
+        node = _node(conn, row["src"])
+        if node is None:
+            continue
+        if node["kind"] in _ENTITY_KINDS and (not wanted or node["domain"] in wanted):
+            found.append(_entity_brief(conn, node))
+        elif node["kind"] == "device":
+            for entity in _entities_for_subject(conn, _brief(node)):
+                if not wanted or entity.get("domain") in wanted:
+                    found.append(entity)
+    return found
+
+
+def _entities_with_domains(conn, domains: set[str]) -> list[dict]:
+    if not domains:
+        return []
+    found = []
+    placeholders = ",".join("?" for _ in domains)
+    for row in conn.execute(
+        f"SELECT * FROM nodes WHERE present = 1 AND kind IN ('entity', 'helper') AND domain IN ({placeholders})",
+        tuple(domains),
+    ):
+        found.append(_entity_brief(conn, _decode(row)))
+    return found
+
+
+def _load_area(conn, area_id: str) -> dict | None:
+    if not area_id:
+        return None
+    node_id = area_id if area_id.startswith("area:") else f"area:{area_id}"
+    node = _node(conn, node_id)
+    if node is None or node["kind"] != "area":
+        return None
+    return _brief(node)
+
+
+def _area_of(conn, subject: dict | None) -> dict | None:
+    if not subject:
+        return None
+    node_id = subject["node_id"]
+    row = conn.execute(
+        "SELECT dst FROM edges WHERE src = ? AND rel = 'in_area' LIMIT 1",
+        (node_id,),
+    ).fetchone()
+    if row:
+        return _load_area(conn, row["dst"])
+    if subject["kind"] in _ENTITY_KINDS:
+        parent = parent_device(conn, node_id)
+        if parent:
+            return _area_of(conn, {"node_id": parent.get("ha_device_id") or parent["node_id"], "kind": "device"})
+    if subject["kind"] == PHYSICAL_KIND:
+        for member_id in members_of(conn, node_id):
+            area = _area_of(conn, {"node_id": member_id, "kind": "device"})
+            if area:
+                return area
+    return None
+
+
+def _entity_brief(conn, node: dict) -> dict:
+    brief = _brief(node)
+    attrs = node.get("attrs") or {}
+    brief["device_class"] = attrs.get("device_class") or ""
+    brief["entity_id"] = attrs.get("entity_id") or _bare_entity(node["node_id"])
+    parent = parent_device(conn, node["node_id"])
+    if parent:
+        brief["device_name"] = parent.get("name") or ""
+        brief["device_id"] = parent.get("node_id") or ""
+        if parent.get("ha_device_name"):
+            brief["ha_device_name"] = parent["ha_device_name"]
+    return brief
+
+
+def _node(conn, node_id: str) -> dict | None:
+    row = conn.execute("SELECT * FROM nodes WHERE node_id = ?", (node_id,)).fetchone()
+    return _decode(row) if row else None
+
+
+def _decode(row) -> dict:
+    return {
+        "node_id": row["node_id"],
+        "kind": row["kind"],
+        "name": present_name(row["kind"], row["name"] or row["node_id"], row["domain"]),
+        "domain": row["domain"],
+        "platform": row["platform"],
+        "state_summary": row["state_summary"],
+        "present": bool(row["present"]),
+        "attrs": json.loads(row["attrs_json"] or "{}"),
+    }
+
+
+def _brief(node: dict) -> dict:
+    return {
+        "node_id": node["node_id"],
+        "kind": node["kind"],
+        "name": node["name"],
+        "domain": node.get("domain"),
+        "platform": node.get("platform"),
+        "state_summary": node.get("state_summary"),
+        "present": node.get("present", True),
+    }
+
+
+def _normalize_entity_id(value) -> str:
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    if text.startswith("entity:"):
+        return text
+    if "." in text and not text.startswith("device:") and not text.startswith("physical:"):
+        return f"entity:{text}"
+    return text
+
+
+def _bare_entity(node_id: str) -> str:
+    text = str(node_id or "")
+    return text.split(":", 1)[-1] if text else ""
+
+
+def _object_id(node_id: str) -> str:
+    bare = _bare_entity(node_id)
+    return bare.split(".", 1)[-1] if "." in bare else bare
+
+
+def _match_key(entity: dict) -> tuple[str, str]:
+    return (entity.get("domain") or "", entity.get("device_class") or "")
+
+
+def _slug(name: str) -> str:
+    return _SLUG.sub("_", (name or "").strip().lower()).strip("_")
+
+
+def _kind_rank(kind: str) -> int:
+    try:
+        return _REMAP_KINDS.index(kind)
+    except ValueError:
+        return len(_REMAP_KINDS)
+
+
+def _mapping_sort(item: dict):
+    source = item.get("from") or {}
+    target = item.get("to") or {}
+    return (
+        0 if item.get("from") else 1,
+        source.get("domain") or target.get("domain") or "",
+        (source.get("name") or target.get("name") or "").lower(),
+    )
+
+
+def _step_entity(entity: dict) -> dict:
+    return {
+        "name": entity.get("entity_id") or _bare_entity(entity.get("node_id") or ""),
+        "detail": entity.get("name") or "",
+        "node_id": entity.get("node_id") or "",
+    }
+
+
+def _step_member(member: dict) -> dict:
+    return {"name": member.get("name") or member.get("node_id"), "detail": "HA device record", "node_id": member.get("node_id")}
+
+
+def _step_node(node: dict) -> dict:
+    return {"name": node.get("name") or node.get("node_id"), "detail": node.get("kind") or "", "node_id": node.get("node_id")}
+
+
+def _step_remap(row: dict) -> dict:
+    old = row.get("old_entity") or {}
+    new = row.get("new_entity") or {}
+    old_id = old.get("entity_id") or _bare_entity(old.get("node_id") or "")
+    new_id = new.get("entity_id") or _bare_entity(new.get("node_id") or "")
+    change = f"{old_id} → {new_id}" if old_id and new_id else (old_id or new_id)
+    return {
+        "name": (row.get("node") or {}).get("name") or "",
+        "detail": " · ".join(bit for bit in (row.get("rel_label"), change, row.get("reason")) if bit),
+        "node_id": (row.get("node") or {}).get("node_id") or "",
+        "kind": (row.get("node") or {}).get("kind") or "",
+    }
