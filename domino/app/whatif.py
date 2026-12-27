@@ -1067,12 +1067,14 @@ def _hardware_choice(conn: sqlite3.Connection, node, *, member_ids: list[str] | 
     child_names = []
     entity_names = []
     member_names = []
+    identifier_values = []
     for device_id in member_ids:
         member = _node(conn, device_id)
         if member is None:
             continue
         member_names.append(member["name"])
         member_attrs = member.get("attrs") or {}
+        identifier_values.extend(_identifier_values(member_attrs))
         area = _area_name(conn, member_attrs)
         if area and area not in areas:
             areas.append(area)
@@ -1088,6 +1090,10 @@ def _hardware_choice(conn: sqlite3.Connection, node, *, member_ids: list[str] | 
             if child:
                 child_names.append(child["name"])
             entity_names.extend(_entity_names(conn, child_id))
+        for child_id in _disabled_part_ids(conn, device_id):
+            child = _node(conn, child_id)
+            if child and child["name"] not in child_names:
+                child_names.append(child["name"])
         entity_names.extend(_entity_names(conn, device_id))
     if not grouped:
         area = _area_name(conn, attrs)
@@ -1117,6 +1123,7 @@ def _hardware_choice(conn: sqlite3.Connection, node, *, member_ids: list[str] | 
             " ".join(areas),
             " ".join(manufacturers),
             " ".join(models),
+            " ".join(identifier_values),
         ]
     ).lower()
     return {
@@ -1191,6 +1198,12 @@ def _is_via_part(conn: sqlite3.Connection, child_id: str, parent_id: str) -> boo
     child_hw = _hardware_identity(child.get("attrs") or {})
     parent_hw = _hardware_identity(parent.get("attrs") or {})
     if child_hw and parent_hw and child_hw & parent_hw:
+        return True
+    child_serial = str((child.get("attrs") or {}).get("serial_number") or "").strip().upper()
+    parent_serial = str((parent.get("attrs") or {}).get("serial_number") or "").strip().upper()
+    if child_serial and parent_serial and child_serial != parent_serial:
+        return False
+    if child_serial and parent_serial and child_serial == parent_serial:
         return True
     if _nearby_hardware_mac(child, parent) or _child_mentions_parent_hardware(child, parent):
         return True
@@ -1271,15 +1284,114 @@ def _child_mentions_parent_hardware(child: dict, parent: dict) -> bool:
         else:
             bits.append(str(pair))
     blob = _HEX.sub("", " ".join(bits).upper())
-    parent_attrs = parent.get("attrs") or {}
     for mac in _node_macs(parent):
         hexes = mac.replace(":", "")
         if hexes and hexes in blob:
             return True
-    serial = str(parent_attrs.get("serial_number") or "").strip().upper()
-    if len(serial) >= 4 and serial.replace(":", "") in blob:
-        return True
     return False
+
+
+def _identifier_values(attrs: dict) -> list[str]:
+    found = []
+    for pair in attrs.get("identifiers") or []:
+        if not isinstance(pair, (list, tuple)) or len(pair) != 2:
+            continue
+        value = str(pair[1]).strip()
+        if _specific_identifier(value):
+            found.append(value.casefold())
+    return found
+
+
+def _specific_identifier(value: str) -> bool:
+    text = (value or "").strip()
+    return len(text) >= 8 and any(char.isdigit() for char in text)
+
+
+def _serials_conflict(conn: sqlite3.Connection, device_ids: list[str]) -> bool:
+    serials = set()
+    for device_id in device_ids:
+        node = _node(conn, device_id)
+        serial = str(((node or {}).get("attrs") or {}).get("serial_number") or "").strip().upper()
+        if serial:
+            serials.add(serial)
+    return len(serials) > 1
+
+
+def _record_text(node: dict) -> str:
+    attrs = node.get("attrs") or {}
+    bits = [node.get("name") or "", str(attrs.get("serial_number") or "")]
+    for pair in attrs.get("identifiers") or []:
+        if isinstance(pair, (list, tuple)):
+            bits.extend(str(item) for item in pair)
+        else:
+            bits.append(str(pair))
+    return " ".join(bits).upper()
+
+
+def _text_mentions_mac(text: str, node: dict, *, allow_suffix: bool) -> bool:
+    blob = text.upper()
+    compact = _HEX.sub("", blob)
+    for mac in _node_macs(node):
+        hexes = mac.replace(":", "")
+        if hexes and hexes in compact:
+            return True
+        if allow_suffix and len(hexes) >= 6:
+            suffix = hexes[-6:]
+            if re.search(rf"(?<![0-9A-F]){suffix}(?![0-9A-F])", blob):
+                return True
+    return False
+
+
+def _normalized_name(value: str) -> str:
+    text = (value or "").casefold().replace('"', " ").replace("'", " ")
+    text = re.sub(r"[^a-z0-9]+", " ", text)
+    return " ".join(text.split())
+
+
+def _names_compatible(left: str, right: str) -> bool:
+    first = _normalized_name(left)
+    second = _normalized_name(right)
+    if not first or not second:
+        return False
+    if first == second:
+        return True
+    shorter, longer = (first, second) if len(first) <= len(second) else (second, first)
+    return len(shorter) >= 6 and shorter in longer
+
+
+def _union_unidentified_records(conn, nodes: dict, find, union) -> None:
+    """Join a record that has no MAC to the one hardware cluster it matches."""
+    for node_id, node in nodes.items():
+        if node is None or _node_macs(node) or _part_parent_id(conn, node_id):
+            continue
+        attrs = node.get("attrs") or {}
+        manufacturer = str(attrs.get("manufacturer") or "").strip().casefold()
+        model = str(attrs.get("model") or "").strip().casefold()
+        area = str(attrs.get("area_id") or "").strip()
+        if not manufacturer or not area:
+            continue
+        disabled = is_disabled_record(node)
+        candidates = set()
+        for other_id, other in nodes.items():
+            if other is None or other_id == node_id or find(other_id) == find(node_id):
+                continue
+            if _part_parent_id(conn, other_id):
+                continue
+            other_attrs = other.get("attrs") or {}
+            if str(other_attrs.get("manufacturer") or "").strip().casefold() != manufacturer:
+                continue
+            if str(other_attrs.get("area_id") or "").strip() != area:
+                continue
+            if not _names_compatible(node.get("name") or "", other.get("name") or ""):
+                continue
+            other_model = str(other_attrs.get("model") or "").strip().casefold()
+            if not disabled and model and other_model and model != other_model:
+                continue
+            if not disabled and not model:
+                continue
+            candidates.add(find(other_id))
+        if len(candidates) == 1:
+            union(node_id, next(iter(candidates)))
 
 
 def _dismissed_pairs(conn: sqlite3.Connection) -> set[frozenset[str]]:
@@ -1333,14 +1445,31 @@ def _same_hardware_clusters(conn: sqlite3.Connection) -> dict[str, list[str]]:
         ip_address = str(attrs.get("ip_address") or "").strip()
         if ip_address:
             buckets[("ip", ip_address)].append(node_id)
-    for ids in buckets.values():
+        for value in _identifier_values(attrs):
+            buckets[("identifier-value", value)].append(node_id)
+    for (reason, _identifier), ids in buckets.items():
         unique = []
         for node_id in sorted(set(ids)):
             if any(frozenset((node_id, kept)) in dismissed for kept in unique):
                 continue
             unique.append(node_id)
+        if reason == "ip" and _serials_conflict(conn, unique):
+            continue
         for other in unique[1:]:
             union(unique[0], other)
+
+    nodes = {node_id: _node(conn, node_id) for node_id in devices}
+    for node_id, node in nodes.items():
+        if node is None or _node_macs(node):
+            continue
+        text = _record_text(node)
+        for other_id, other in nodes.items():
+            if other is None or other_id == node_id or not _node_macs(other):
+                continue
+            if _text_mentions_mac(text, other, allow_suffix=True):
+                union(node_id, other_id)
+
+    _union_unidentified_records(conn, nodes, find, union)
 
     clusters: dict[str, list[str]] = defaultdict(list)
     for node_id in devices:
@@ -1466,6 +1595,34 @@ def _child_parent_id(conn: sqlite3.Connection, device_id: str) -> str:
 
 def _child_ids(conn: sqlite3.Connection, device_id: str) -> list[str]:
     return _related_ids(conn, device_id, "child_of")
+
+
+def _disabled_part_ids(conn: sqlite3.Connection, device_id: str) -> list[str]:
+    """Disabled via-device parts whose parent is this hardware or a same-named disabled duplicate."""
+    parent = _node(conn, device_id)
+    if parent is None:
+        return []
+    found = []
+    for row in conn.execute("SELECT node_id FROM nodes WHERE kind = 'device' AND present = 1"):
+        child = _node(conn, row["node_id"])
+        if child is None or not is_disabled_record(child):
+            continue
+        via = _via_parent_id(conn, child["node_id"])
+        if not via or not _is_via_part(conn, child["node_id"], via):
+            continue
+        if via == device_id or via in _part_ids(conn, device_id):
+            found.append(child["node_id"])
+            continue
+        via_node = _node(conn, via)
+        if via_node is None or not is_disabled_record(via_node):
+            continue
+        parent_attrs = parent.get("attrs") or {}
+        via_attrs = via_node.get("attrs") or {}
+        if str(parent_attrs.get("manufacturer") or "").casefold() != str(via_attrs.get("manufacturer") or "").casefold():
+            continue
+        if _names_compatible(parent.get("name") or "", via_node.get("name") or ""):
+            found.append(child["node_id"])
+    return found
 
 
 def _part_ids(conn: sqlite3.Connection, device_id: str) -> list[str]:
