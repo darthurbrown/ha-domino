@@ -13,11 +13,21 @@ import re
 import sqlite3
 from collections import defaultdict
 
-from .display import present_name
+from .display import (
+    decode_text,
+    format_integration_list,
+    is_disabled_record,
+    is_service_device,
+    manufacturer_model,
+    preferred_member,
+    present_name,
+)
 from .physical import (
     PHYSICAL_KIND,
     group_detail,
+    hardware_keys,
     members_of,
+    normalize_mac,
     parent_device,
     physical_id_for,
 )
@@ -41,6 +51,8 @@ _REMAP_KINDS = (
 )
 _SLUG = re.compile(r"[^a-z0-9]+")
 _TRUE = frozenset({"1", "true", "yes", "on"})
+_IDENTITY_REASONS = frozenset({"mac", "serial", "zigbee", "bluetooth"})
+_HEX = re.compile(r"[^0-9A-F]")
 
 
 class WhatIfError(ValueError):
@@ -117,6 +129,71 @@ def spec_from_mapping(data: dict | None) -> dict:
     }
 
 
+def list_whatif_hardware(conn: sqlite3.Connection, *, q: str = "") -> dict:
+    """Hardware the swap and upgrade pickers can choose.
+
+    Grouped HA records are omitted. The physical device is listed once, and a
+    search still matches a member name, integration, or area so the same
+    hardware is not offered twice. Records that share a MAC, serial, or other
+    hardware identity are listed once even before they are grouped. Child
+    channels and via-device records of the same hardware fold into the parent.
+    Disabled records are left out of the list, but a disabled part name still
+    finds the parent hardware. Same names stay separate when they are
+    different hardware.
+    """
+    needle = (q or "").strip().lower()
+    clusters = _same_hardware_clusters(conn)
+    grouped = {
+        row["ha_device_id"]
+        for row in conn.execute("SELECT ha_device_id FROM physical_members")
+    }
+    found: list[dict] = []
+    listed: set[str] = set()
+    for node in conn.execute(
+        "SELECT * FROM nodes WHERE kind = ? AND present = 1 ORDER BY name COLLATE NOCASE",
+        (PHYSICAL_KIND,),
+    ):
+        member_ids = _cluster_members_for_physical(conn, node["node_id"], clusters)
+        if _members_disabled(conn, member_ids):
+            continue
+        item = _hardware_choice(conn, node, member_ids=member_ids)
+        listed.add(node["node_id"])
+        if needle and needle not in item["search"]:
+            continue
+        found.append(item)
+    for node in conn.execute(
+        "SELECT * FROM nodes WHERE kind = 'device' AND present = 1 ORDER BY name COLLATE NOCASE"
+    ):
+        device_id = node["node_id"]
+        if device_id in grouped or device_id in listed:
+            continue
+        if _part_parent_id(conn, device_id):
+            continue
+        canonical_id = _canonical_hardware_id(conn, device_id, clusters)
+        if canonical_id != device_id or canonical_id in listed:
+            continue
+        member_ids = clusters.get(device_id) or [device_id]
+        if any(physical_id_for(conn, member_id) for member_id in member_ids):
+            continue
+        if _members_disabled(conn, member_ids):
+            continue
+        canonical = conn.execute("SELECT * FROM nodes WHERE node_id = ?", (canonical_id,)).fetchone()
+        if canonical is None:
+            continue
+        item = _hardware_choice(conn, canonical, member_ids=member_ids)
+        if item.get("service"):
+            continue
+        listed.add(canonical_id)
+        if needle and needle not in item["search"]:
+            continue
+        found.append(item)
+    found.sort(key=lambda item: ((item.get("name") or "").lower(), item["node_id"]))
+    for item in found:
+        item.pop("search", None)
+        item.pop("service", None)
+    return {"devices": found, "total": len(found)}
+
+
 def simulate(conn: sqlite3.Connection, spec: dict) -> dict | None:
     """Run a read-only what-if. Returns None when a named source or target is missing."""
     action = spec["action"]
@@ -151,7 +228,7 @@ def _simulate_replace(conn: sqlite3.Connection, spec: dict) -> dict | None:
         overrides=spec["entity_map"],
         keep_ids=spec["keep_ids"] and action == "upgrade",
     )
-    blast = impact(conn, source["node_id"])
+    blast = _combined_impact(conn, source)
     remap = _remap_rows(conn, source_entities, mapping, keep_ids=spec["keep_ids"] and action == "upgrade")
     groups = _group_remap(remap)
     needs = [row for row in remap if row["needs_remap"]]
@@ -290,10 +367,15 @@ def _load_subject(conn: sqlite3.Connection, node_id: str, *, lift_hardware: bool
     if node["kind"] not in _SUBJECT_KINDS:
         raise WhatIfError("Choose a device, physical device, or entity")
     requested = _brief(node)
-    physical_id = physical_id_for(conn, node_id)
-    physical = group_detail(conn, physical_id) if physical_id else None
     root = node
-    if lift_hardware and physical_id and node["kind"] in _HARDWARE_KINDS:
+    if lift_hardware:
+        canonical = _root_hardware_id(conn, node_id)
+        lifted = _node(conn, canonical) if canonical else None
+        if lifted is not None:
+            root = lifted
+    physical_id = physical_id_for(conn, root["node_id"])
+    physical = group_detail(conn, physical_id) if physical_id else None
+    if lift_hardware and physical_id and root["kind"] in _HARDWARE_KINDS:
         grouped = _node(conn, physical_id)
         if grouped is not None:
             root = grouped
@@ -320,13 +402,20 @@ def _entities_for_subject(conn: sqlite3.Connection, subject: dict | None) -> lis
         return [_entity_brief(conn, node)] if node else []
     device_ids: list[str] = []
     if kind == PHYSICAL_KIND:
-        device_ids = members_of(conn, node_id)
+        device_ids = _cluster_members_for_physical(conn, node_id, _same_hardware_clusters(conn))
     elif kind == "device":
         physical_id = physical_id_for(conn, node_id)
-        device_ids = members_of(conn, physical_id) if physical_id else [node_id]
+        if physical_id:
+            device_ids = _cluster_members_for_physical(conn, physical_id, _same_hardware_clusters(conn))
+        else:
+            device_ids = _cluster_members(conn, node_id)
     found = []
     seen = set()
+    hardware_ids = []
     for device_id in device_ids:
+        hardware_ids.append(device_id)
+        hardware_ids.extend(_part_ids(conn, device_id))
+    for device_id in hardware_ids:
         for row in conn.execute(
             "SELECT src FROM edges WHERE dst = ? AND rel = 'belongs_to_device' ORDER BY src",
             (device_id,),
@@ -963,6 +1052,708 @@ def _step_member(member: dict) -> dict:
 
 def _step_node(node: dict) -> dict:
     return {"name": node.get("name") or node.get("node_id"), "detail": node.get("kind") or "", "node_id": node.get("node_id")}
+
+
+def _hardware_choice(conn: sqlite3.Connection, node, *, member_ids: list[str] | None = None) -> dict:
+    attrs = json.loads(node["attrs_json"] or "{}")
+    name = present_name(node["kind"], node["name"] or node["node_id"], node["domain"])
+    grouped = node["kind"] == PHYSICAL_KIND or (member_ids is not None and len(member_ids) > 1)
+    if member_ids is None:
+        member_ids = members_of(conn, node["node_id"]) if node["kind"] == PHYSICAL_KIND else [node["node_id"]]
+    integrations = []
+    areas = []
+    manufacturers = []
+    models = []
+    child_names = []
+    entity_names = []
+    member_names = []
+    identifier_values = []
+    for device_id in member_ids:
+        member = _node(conn, device_id)
+        if member is None:
+            continue
+        member_names.append(member["name"])
+        member_attrs = member.get("attrs") or {}
+        identifier_values.extend(_identifier_values(member_attrs))
+        area = _area_name(conn, member_attrs)
+        if area and area not in areas:
+            areas.append(area)
+        if member_attrs.get("manufacturer"):
+            manufacturers.append(str(member_attrs["manufacturer"]))
+        if member_attrs.get("model"):
+            models.append(str(member_attrs["model"]))
+        for integration in _integration_names(conn, device_id):
+            if integration not in integrations:
+                integrations.append(integration)
+        for child_id in _part_ids(conn, device_id):
+            child = _node(conn, child_id)
+            if child:
+                child_names.append(child["name"])
+            entity_names.extend(_entity_names(conn, child_id))
+        for child_id in _disabled_part_ids(conn, device_id):
+            child = _node(conn, child_id)
+            if child and child["name"] not in child_names:
+                child_names.append(child["name"])
+        entity_names.extend(_entity_names(conn, device_id))
+    if not grouped:
+        area = _area_name(conn, attrs)
+        if area and area not in areas:
+            areas.append(area)
+        if attrs.get("manufacturer"):
+            manufacturers.append(str(attrs["manufacturer"]))
+        if attrs.get("model"):
+            models.append(str(attrs["model"]))
+        for integration in _integration_names(conn, node["node_id"]):
+            if integration not in integrations:
+                integrations.append(integration)
+    integration = format_integration_list(", ".join(integrations))
+    service = False if grouped else is_service_device(
+        attrs,
+        name=name,
+        integration=integration,
+    )
+    search = " ".join(
+        [
+            name,
+            node["node_id"],
+            " ".join(member_names),
+            " ".join(child_names),
+            " ".join(entity_names),
+            " ".join(integrations),
+            " ".join(areas),
+            " ".join(manufacturers),
+            " ".join(models),
+            " ".join(identifier_values),
+        ]
+    ).lower()
+    return {
+        "node_id": node["node_id"],
+        "kind": node["kind"],
+        "name": name,
+        "integration": integration,
+        "area": "; ".join(areas),
+        "manufacturer": manufacturers[0] if manufacturers else "",
+        "model": models[0] if models else "",
+        "manufacturer_model": manufacturer_model(
+            manufacturers[0] if manufacturers else "",
+            models[0] if models else "",
+        ),
+        "member_count": len(member_ids) if grouped else 1,
+        "member_names": member_names if grouped else [],
+        "search": search,
+        "service": service,
+    }
+
+
+def _root_hardware_id(conn: sqlite3.Connection, node_id: str) -> str:
+    node = _node(conn, node_id)
+    if node is None:
+        return node_id
+    current = node_id
+    if node["kind"] in _ENTITY_KINDS:
+        row = conn.execute(
+            "SELECT dst FROM edges WHERE src = ? AND rel = 'belongs_to_device' LIMIT 1",
+            (node_id,),
+        ).fetchone()
+        if row is None:
+            return node_id
+        current = row["dst"]
+    seen = set()
+    while current and current not in seen:
+        seen.add(current)
+        parent = _part_parent_id(conn, current)
+        if not parent:
+            break
+        current = parent
+    return _canonical_hardware_id(conn, current)
+
+
+def _part_parent_id(conn: sqlite3.Connection, device_id: str) -> str:
+    parent = _child_parent_id(conn, device_id)
+    if parent:
+        return parent
+    via = _via_parent_id(conn, device_id)
+    if via and _is_via_part(conn, device_id, via):
+        return via
+    return ""
+
+
+def _via_parent_id(conn: sqlite3.Connection, device_id: str) -> str:
+    row = conn.execute(
+        "SELECT dst FROM edges WHERE src = ? AND rel = 'via_device' LIMIT 1",
+        (device_id,),
+    ).fetchone()
+    if row is None:
+        return ""
+    parent = _node(conn, row["dst"])
+    return row["dst"] if parent is not None else ""
+
+
+def _is_via_part(conn: sqlite3.Connection, child_id: str, parent_id: str) -> bool:
+    """True when a via_device record is a part of the parent, not separate hardware."""
+    child = _node(conn, child_id)
+    parent = _node(conn, parent_id)
+    if child is None or parent is None:
+        return False
+    child_hw = _hardware_identity(child.get("attrs") or {})
+    parent_hw = _hardware_identity(parent.get("attrs") or {})
+    if child_hw and parent_hw and child_hw & parent_hw:
+        return True
+    child_serial = str((child.get("attrs") or {}).get("serial_number") or "").strip().upper()
+    parent_serial = str((parent.get("attrs") or {}).get("serial_number") or "").strip().upper()
+    if child_serial and parent_serial and child_serial != parent_serial:
+        return False
+    if child_serial and parent_serial and child_serial == parent_serial:
+        return True
+    if _nearby_hardware_mac(child, parent) or _child_mentions_parent_hardware(child, parent):
+        return True
+    if _same_product(child, parent):
+        return True
+    child_name = (child.get("name") or "").casefold()
+    parent_name = (parent.get("name") or "").casefold()
+    if parent_name and parent_name in child_name and child_name != parent_name:
+        if not child_hw or child_hw <= parent_hw:
+            return True
+    if child_hw:
+        return False
+    child_model = str((child.get("attrs") or {}).get("model") or "").strip().casefold()
+    parent_model = str((parent.get("attrs") or {}).get("model") or "").strip().casefold()
+    if not child_model or (parent_model and child_model == parent_model):
+        return True
+    return any(
+        token in child_name
+        for token in ("internal relay", "sound sensor", "light sensor")
+    )
+
+
+def _hardware_identity(attrs: dict) -> set[tuple[str, str]]:
+    return {key for key in hardware_keys(attrs) if key[0] != "identifier"}
+
+
+def _members_disabled(conn: sqlite3.Connection, member_ids: list[str]) -> bool:
+    members = []
+    for member_id in member_ids:
+        member = _node(conn, member_id)
+        if member is not None:
+            members.append(member)
+    return bool(members) and all(is_disabled_record(member) for member in members)
+
+
+def _same_product(child: dict, parent: dict) -> bool:
+    child_attrs = child.get("attrs") or {}
+    parent_attrs = parent.get("attrs") or {}
+    child_model = str(child_attrs.get("model") or "").strip().casefold()
+    parent_model = str(parent_attrs.get("model") or "").strip().casefold()
+    child_make = str(child_attrs.get("manufacturer") or "").strip().casefold()
+    parent_make = str(parent_attrs.get("manufacturer") or "").strip().casefold()
+    return bool(child_model and parent_model and child_model == parent_model and child_make and parent_make and child_make == parent_make)
+
+
+def _node_macs(node: dict) -> list[str]:
+    attrs = node.get("attrs") or {}
+    found = []
+    for mac in attrs.get("macs") or ([] if not attrs.get("mac") else [attrs.get("mac")]):
+        normalized = normalize_mac(str(mac))
+        if normalized and normalized not in found:
+            found.append(normalized)
+    return found
+
+
+def _nearby_hardware_mac(child: dict, parent: dict) -> bool:
+    for left in _node_macs(child):
+        for right in _node_macs(parent):
+            if left == right:
+                return True
+            if len(left) == 17 and len(right) == 17 and left[:14] == right[:14]:
+                try:
+                    delta = abs(int(left[15:], 16) - int(right[15:], 16))
+                except ValueError:
+                    continue
+                if 1 <= delta <= 3:
+                    return True
+    return False
+
+
+def _child_mentions_parent_hardware(child: dict, parent: dict) -> bool:
+    attrs = child.get("attrs") or {}
+    bits = [child.get("name") or "", str(attrs.get("serial_number") or "")]
+    bits.extend(_node_macs(child))
+    for pair in attrs.get("identifiers") or []:
+        if isinstance(pair, (list, tuple)):
+            bits.extend(str(item) for item in pair)
+        else:
+            bits.append(str(pair))
+    blob = _HEX.sub("", " ".join(bits).upper())
+    for mac in _node_macs(parent):
+        hexes = mac.replace(":", "")
+        if hexes and hexes in blob:
+            return True
+    return False
+
+
+def _identifier_values(attrs: dict) -> list[str]:
+    found = []
+    for pair in attrs.get("identifiers") or []:
+        if not isinstance(pair, (list, tuple)) or len(pair) != 2:
+            continue
+        value = str(pair[1]).strip()
+        if _specific_identifier(value):
+            found.append(value.casefold())
+    return found
+
+
+def _specific_identifier(value: str) -> bool:
+    text = (value or "").strip()
+    return len(text) >= 8 and any(char.isdigit() for char in text)
+
+
+def _serials_conflict(conn: sqlite3.Connection, device_ids: list[str]) -> bool:
+    serials = set()
+    for device_id in device_ids:
+        node = _node(conn, device_id)
+        serial = str(((node or {}).get("attrs") or {}).get("serial_number") or "").strip().upper()
+        if serial:
+            serials.add(serial)
+    return len(serials) > 1
+
+
+def _record_text(node: dict) -> str:
+    attrs = node.get("attrs") or {}
+    bits = [node.get("name") or "", str(attrs.get("serial_number") or "")]
+    for pair in attrs.get("identifiers") or []:
+        if isinstance(pair, (list, tuple)):
+            bits.extend(str(item) for item in pair)
+        else:
+            bits.append(str(pair))
+    return " ".join(bits).upper()
+
+
+def _text_mentions_mac(text: str, node: dict, *, allow_suffix: bool) -> bool:
+    blob = text.upper()
+    compact = _HEX.sub("", blob)
+    for mac in _node_macs(node):
+        hexes = mac.replace(":", "")
+        if hexes and hexes in compact:
+            return True
+        if allow_suffix and len(hexes) >= 6:
+            suffix = hexes[-6:]
+            if re.search(rf"(?<![0-9A-F]){suffix}(?![0-9A-F])", blob):
+                return True
+    return False
+
+
+def _normalized_name(value: str) -> str:
+    text = (value or "").casefold().replace('"', " ").replace("'", " ")
+    text = re.sub(r"[^a-z0-9]+", " ", text)
+    return " ".join(text.split())
+
+
+def _names_compatible(left: str, right: str) -> bool:
+    first = _normalized_name(left)
+    second = _normalized_name(right)
+    if not first or not second:
+        return False
+    if first == second:
+        return True
+    shorter, longer = (first, second) if len(first) <= len(second) else (second, first)
+    return len(shorter) >= 6 and shorter in longer
+
+
+def _manufacturer_key(value: str) -> str:
+    text = re.sub(r"[^a-z0-9]+", " ", (value or "").casefold()).strip()
+    text = " ".join(text.split())
+    for suffix in (" electronics", " inc", " llc", " ltd"):
+        if text.endswith(suffix):
+            text = text[: -len(suffix)].strip()
+    return text
+
+
+def _manufacturers_compatible(left: str, right: str, *, allow_missing: bool = False) -> bool:
+    first = _manufacturer_key(left)
+    second = _manufacturer_key(right)
+    if not first or not second:
+        return allow_missing
+    return first == second
+
+
+def _areas_compatible(left: str, right: str) -> bool:
+    if not left or not right:
+        return True
+    return left == right
+
+
+def _specific_model(value: str) -> bool:
+    text = (value or "").strip()
+    return len(text) >= 8 and any(char.isdigit() for char in text)
+
+
+def _models_allow_name_join(model: str, other_model: str, other: dict) -> bool:
+    if not model or not other_model or model.casefold() == other_model.casefold():
+        return True
+    return bool(_node_macs(other))
+
+
+def _cluster_has_enabled(nodes: dict, find, root: str) -> bool:
+    for node_id, node in nodes.items():
+        if node is None or find(node_id) != root:
+            continue
+        if not is_disabled_record(node):
+            return True
+    return False
+
+
+def _union_unidentified_records(conn, nodes: dict, find, union) -> None:
+    """Join a record that has no MAC to the one hardware cluster it matches."""
+    for node_id, node in nodes.items():
+        if node is None or _node_macs(node) or _part_parent_id(conn, node_id):
+            continue
+        attrs = node.get("attrs") or {}
+        manufacturer = str(attrs.get("manufacturer") or "")
+        model = str(attrs.get("model") or "").strip()
+        area = str(attrs.get("area_id") or "").strip()
+        name_candidates = set()
+        model_candidates = set()
+        for other_id, other in nodes.items():
+            if other is None or other_id == node_id or find(other_id) == find(node_id):
+                continue
+            if _part_parent_id(conn, other_id):
+                continue
+            other_attrs = other.get("attrs") or {}
+            other_manufacturer = str(other_attrs.get("manufacturer") or "")
+            other_area = str(other_attrs.get("area_id") or "").strip()
+            other_model = str(other_attrs.get("model") or "").strip()
+            if not _areas_compatible(area, other_area):
+                continue
+            if (
+                _manufacturers_compatible(manufacturer, other_manufacturer)
+                and _names_compatible(node.get("name") or "", other.get("name") or "")
+                and _models_allow_name_join(model, other_model, other)
+            ):
+                name_candidates.add(find(other_id))
+            if (
+                _specific_model(model)
+                and model.casefold() == other_model.casefold()
+                and _node_macs(other)
+                and _manufacturers_compatible(manufacturer, other_manufacturer, allow_missing=True)
+            ):
+                model_candidates.add(find(other_id))
+        enabled_names = {
+            candidate
+            for candidate in name_candidates
+            if _cluster_has_enabled(nodes, find, candidate)
+        }
+        if enabled_names:
+            name_candidates = enabled_names
+        cluster_has_mac = any(
+            _node_macs(other)
+            for other_id, other in nodes.items()
+            if other is not None and find(other_id) == find(node_id)
+        )
+        if len(name_candidates) == 1:
+            union(node_id, next(iter(name_candidates)))
+        elif not name_candidates and not cluster_has_mac and len(model_candidates) == 1:
+            union(node_id, next(iter(model_candidates)))
+
+
+def _dismissed_pairs(conn: sqlite3.Connection) -> set[frozenset[str]]:
+    pairs: set[frozenset[str]] = set()
+    for row in conn.execute("SELECT device_ids_json FROM physical_suggestions WHERE status = 'dismissed'"):
+        ids = [item for item in json.loads(row["device_ids_json"] or "[]") if item]
+        for index, left in enumerate(ids):
+            for right in ids[index + 1 :]:
+                pairs.add(frozenset((left, right)))
+    return pairs
+
+
+def _same_hardware_clusters(conn: sqlite3.Connection) -> dict[str, list[str]]:
+    devices = [
+        row["node_id"]
+        for row in conn.execute("SELECT node_id FROM nodes WHERE kind = 'device' AND present = 1")
+    ]
+    parent = {node_id: node_id for node_id in devices}
+
+    def find(item: str) -> str:
+        while parent[item] != item:
+            parent[item] = parent[parent[item]]
+            item = parent[item]
+        return item
+
+    def union(left: str, right: str) -> None:
+        if left not in parent or right not in parent:
+            return
+        root_left, root_right = find(left), find(right)
+        if root_left != root_right:
+            parent[root_right] = root_left
+
+    grouped: dict[str, list[str]] = defaultdict(list)
+    for row in conn.execute("SELECT ha_device_id, physical_id FROM physical_members"):
+        if row["ha_device_id"] in parent:
+            grouped[row["physical_id"]].append(row["ha_device_id"])
+    for members in grouped.values():
+        for other in members[1:]:
+            union(members[0], other)
+
+    dismissed = _dismissed_pairs(conn)
+    buckets: dict[tuple[str, str], list[str]] = defaultdict(list)
+    for node_id in devices:
+        node = _node(conn, node_id)
+        if node is None:
+            continue
+        attrs = node.get("attrs") or {}
+        for reason, identifier in hardware_keys(attrs):
+            if reason in _IDENTITY_REASONS:
+                buckets[(reason, identifier)].append(node_id)
+        ip_address = str(attrs.get("ip_address") or "").strip()
+        if ip_address:
+            buckets[("ip", ip_address)].append(node_id)
+        for value in _identifier_values(attrs):
+            buckets[("identifier-value", value)].append(node_id)
+    for (reason, _identifier), ids in buckets.items():
+        unique = []
+        for node_id in sorted(set(ids)):
+            if any(frozenset((node_id, kept)) in dismissed for kept in unique):
+                continue
+            unique.append(node_id)
+        if reason == "ip" and _serials_conflict(conn, unique):
+            continue
+        for other in unique[1:]:
+            union(unique[0], other)
+
+    nodes = {node_id: _node(conn, node_id) for node_id in devices}
+    for node_id, node in nodes.items():
+        if node is None or _node_macs(node):
+            continue
+        text = _record_text(node)
+        for other_id, other in nodes.items():
+            if other is None or other_id == node_id or not _node_macs(other):
+                continue
+            if _text_mentions_mac(text, other, allow_suffix=True):
+                union(node_id, other_id)
+
+    _union_unidentified_records(conn, nodes, find, union)
+
+    clusters: dict[str, list[str]] = defaultdict(list)
+    for node_id in devices:
+        clusters[find(node_id)].append(node_id)
+    found: dict[str, list[str]] = {}
+    for members in clusters.values():
+        ordered = sorted(members)
+        for node_id in ordered:
+            found[node_id] = ordered
+    return found
+
+
+def _cluster_members(conn: sqlite3.Connection, device_id: str, clusters: dict[str, list[str]] | None = None) -> list[str]:
+    mapping = clusters if clusters is not None else _same_hardware_clusters(conn)
+    return list(mapping.get(device_id) or [device_id])
+
+
+def _cluster_members_for_physical(
+    conn: sqlite3.Connection,
+    physical_id: str,
+    clusters: dict[str, list[str]],
+) -> list[str]:
+    found: list[str] = []
+    for member_id in members_of(conn, physical_id):
+        for item in _cluster_members(conn, member_id, clusters):
+            if item not in found:
+                found.append(item)
+    return found or members_of(conn, physical_id)
+
+
+def _canonical_member(conn: sqlite3.Connection, member_ids: list[str]) -> dict | None:
+    nodes = []
+    for member_id in member_ids:
+        node = _node(conn, member_id)
+        if node is not None and not _part_parent_id(conn, member_id):
+            nodes.append(node)
+    if not nodes:
+        for member_id in member_ids:
+            node = _node(conn, member_id)
+            if node is not None:
+                nodes.append(node)
+    if not nodes:
+        return None
+    member_set = {node["node_id"] for node in nodes}
+    pointed = set()
+    for node in nodes:
+        via = _via_parent_id(conn, node["node_id"])
+        if via in member_set:
+            pointed.add(via)
+        child_parent = _child_parent_id(conn, node["node_id"])
+        if child_parent in member_set:
+            pointed.add(child_parent)
+    candidates = [node for node in nodes if node["node_id"] in pointed] or nodes
+    enabled = [node for node in candidates if not is_disabled_record(node)] or candidates
+    return preferred_member(enabled)
+
+
+def _canonical_hardware_id(
+    conn: sqlite3.Connection,
+    device_id: str,
+    clusters: dict[str, list[str]] | None = None,
+) -> str:
+    physical_id = physical_id_for(conn, device_id)
+    if physical_id:
+        return physical_id
+    members = _cluster_members(conn, device_id, clusters)
+    for member_id in members:
+        grouped = physical_id_for(conn, member_id)
+        if grouped:
+            return grouped
+    chosen = _canonical_member(conn, members)
+    return chosen["node_id"] if chosen else device_id
+
+
+def _combined_impact(conn: sqlite3.Connection, source: dict) -> dict | None:
+    node_id = source.get("node_id") or ""
+    primary = impact(conn, node_id)
+    if source.get("kind") != "device":
+        return primary
+    members = _cluster_members(conn, node_id)
+    if len(members) < 2:
+        return primary
+    combined = primary
+    for member_id in members:
+        if member_id == node_id:
+            continue
+        combined = _merge_impact(combined, impact(conn, member_id))
+    return combined
+
+
+def _merge_impact(primary: dict | None, extra: dict | None) -> dict | None:
+    if not primary:
+        return extra
+    if not extra:
+        return primary
+    for key in ("lost", "direct", "chain", "links"):
+        seen = {_impact_row_id(row) for row in primary.get(key) or []}
+        for row in extra.get(key) or []:
+            row_id = _impact_row_id(row)
+            if row_id and row_id not in seen:
+                primary.setdefault(key, []).append(row)
+                seen.add(row_id)
+    return primary
+
+
+def _impact_row_id(row: dict) -> str:
+    if row.get("node_id"):
+        return str(row["node_id"])
+    node = row.get("node") or {}
+    return str(node.get("node_id") or "")
+
+
+def _child_parent_id(conn: sqlite3.Connection, device_id: str) -> str:
+    row = conn.execute(
+        "SELECT dst FROM edges WHERE src = ? AND rel = 'child_of' LIMIT 1",
+        (device_id,),
+    ).fetchone()
+    if row is None:
+        return ""
+    parent = _node(conn, row["dst"])
+    return row["dst"] if parent is not None else ""
+
+
+def _child_ids(conn: sqlite3.Connection, device_id: str) -> list[str]:
+    return _related_ids(conn, device_id, "child_of")
+
+
+def _disabled_part_ids(conn: sqlite3.Connection, device_id: str) -> list[str]:
+    """Disabled via-device parts whose parent is this hardware or a same-named disabled duplicate."""
+    parent = _node(conn, device_id)
+    if parent is None:
+        return []
+    found = []
+    for row in conn.execute("SELECT node_id FROM nodes WHERE kind = 'device' AND present = 1"):
+        child = _node(conn, row["node_id"])
+        if child is None or not is_disabled_record(child):
+            continue
+        via = _via_parent_id(conn, child["node_id"])
+        if not via or not _is_via_part(conn, child["node_id"], via):
+            continue
+        if via == device_id or via in _part_ids(conn, device_id):
+            found.append(child["node_id"])
+            continue
+        via_node = _node(conn, via)
+        if via_node is None or not is_disabled_record(via_node):
+            continue
+        parent_attrs = parent.get("attrs") or {}
+        via_attrs = via_node.get("attrs") or {}
+        if str(parent_attrs.get("manufacturer") or "").casefold() != str(via_attrs.get("manufacturer") or "").casefold():
+            continue
+        if _names_compatible(parent.get("name") or "", via_node.get("name") or ""):
+            found.append(child["node_id"])
+    return found
+
+
+def _part_ids(conn: sqlite3.Connection, device_id: str) -> list[str]:
+    found: list[str] = []
+    seen = {device_id}
+    queue = [device_id]
+    while queue:
+        current = queue.pop()
+        for child_id in _related_ids(conn, current, "child_of"):
+            if child_id in seen:
+                continue
+            seen.add(child_id)
+            found.append(child_id)
+            queue.append(child_id)
+        for via_id in _related_ids(conn, current, "via_device"):
+            if via_id in seen or not _is_via_part(conn, via_id, current):
+                continue
+            seen.add(via_id)
+            found.append(via_id)
+            queue.append(via_id)
+    return found
+
+
+def _related_ids(conn: sqlite3.Connection, device_id: str, rel: str) -> list[str]:
+    return [
+        row["src"]
+        for row in conn.execute(
+            "SELECT src FROM edges WHERE dst = ? AND rel = ? ORDER BY src",
+            (device_id, rel),
+        )
+    ]
+
+
+def _entity_names(conn: sqlite3.Connection, device_id: str) -> list[str]:
+    names = []
+    for row in conn.execute(
+        "SELECT src FROM edges WHERE dst = ? AND rel = 'belongs_to_device'",
+        (device_id,),
+    ):
+        entity = _node(conn, row["src"])
+        if entity and entity.get("name"):
+            names.append(entity["name"])
+            names.append(entity["node_id"])
+    return names
+
+
+def _integration_names(conn: sqlite3.Connection, device_id: str) -> list[str]:
+    names = []
+    for edge in conn.execute(
+        "SELECT dst FROM edges WHERE src = ? AND rel = 'provided_by' ORDER BY dst",
+        (device_id,),
+    ):
+        integ = conn.execute(
+            "SELECT dst FROM edges WHERE src = ? AND rel = 'provided_by' LIMIT 1",
+            (edge["dst"],),
+        ).fetchone()
+        target = integ["dst"] if integ else edge["dst"]
+        row = conn.execute("SELECT name, domain FROM nodes WHERE node_id = ?", (target,)).fetchone()
+        name = present_name("integration", (row["name"] if row else target) or target, row["domain"] if row else "")
+        if name and name not in names:
+            names.append(name)
+    return names
+
+
+def _area_name(conn: sqlite3.Connection, attrs: dict) -> str:
+    area_id = (attrs or {}).get("area_id")
+    if not area_id:
+        return ""
+    row = conn.execute("SELECT name FROM nodes WHERE node_id = ?", (f"area:{area_id}",)).fetchone()
+    return decode_text(row["name"]) if row else ""
 
 
 def _step_remap(row: dict) -> dict:

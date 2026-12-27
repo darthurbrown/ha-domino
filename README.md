@@ -49,6 +49,7 @@ Not released.
 
 - What-if simulator. Choose add, swap, or upgrade, then see entity mapping, affected items, and remapping needs. An optional checklist lists the Home Assistant steps to replace or upgrade a physical device, including every grouped HA record, what still points at the old entities, and what to remap.
 - Refresh no longer fails when a configured integration depends on another configured integration whose domain sorts later.
+- What-if swap and upgrade pickers list physical hardware only. A grouped device appears once, same-hardware records across integrations resolve to one device, and a channel, sensor, child record, or via-device part resolves to the parent hardware. Disabled duplicates are left out.
 
 ## What 1.1.3 adds
 

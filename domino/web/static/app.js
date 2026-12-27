@@ -231,12 +231,13 @@ function haLink(path) {
   return `<a href="${esc(path)}" target="_top" rel="noopener">Open in Home Assistant</a>`;
 }
 
-function whatIfLink(node) {
+function whatIfLink(node, data) {
   if (!node) return "";
-  const kinds = new Set(["device", "physical_device", "entity", "helper"]);
-  if (!kinds.has(node.kind)) return "";
-  const action = node.kind === "entity" || node.kind === "helper" ? "swap" : "upgrade";
-  return `<a class="tool" href="#/whatif?action=${encodeURIComponent(action)}&source=${encodeURIComponent(node.node_id)}">What-if</a>`;
+  let source = "";
+  if (node.kind === "device" || node.kind === "physical_device") source = node.node_id;
+  else if (data && data.parent_device && data.parent_device.node_id) source = data.parent_device.node_id;
+  if (!source) return "";
+  return `<a class="tool" href="#/whatif?action=upgrade&source=${encodeURIComponent(source)}">What-if</a>`;
 }
 
 function printHref(kind, id) {
@@ -792,7 +793,7 @@ async function renderItem(nodeId) {
     <div class="row-actions">
       <a class="tool" href="#/impact/${encodeURIComponent(impactId)}">What breaks</a>
       <a class="tool" href="#/involved/${encodeURIComponent(node.node_id)}">Everything involved</a>
-      ${whatIfLink(node)}
+      ${whatIfLink(node, data)}
       ${printButton("impact", impactId)}
       ${haLink(node.ha_path)}
     </div>`;
@@ -1120,7 +1121,7 @@ function whatifQuery(params) {
 
 function whatifPickerHtml(id, label) {
   return `<div class="whatif-picker" data-whatif-picker="${esc(id)}">
-    <label class="field"><span>${esc(label)}</span><input class="whatif-search" type="search" placeholder="Search devices or entities" autocomplete="off"></label>
+    <label class="field"><span>${esc(label)}</span><input class="whatif-search" type="search" placeholder="Search hardware" autocomplete="off"></label>
     <ul class="picker-results" hidden></ul>
     <p class="meta whatif-chosen" hidden></p>
     <input type="hidden" class="whatif-id" id="${esc(id)}" value="">
@@ -1150,15 +1151,14 @@ function bindWhatifPicker(id, initialId, initialName) {
   const load = async () => {
     const q = search.value.trim();
     const mine = ++searchSeq;
-    const data = await api(`api/search?q=${encodeURIComponent(q)}&include_disabled=true`);
+    const data = await api(`api/whatif/hardware?q=${encodeURIComponent(q)}`);
     if (mine !== searchSeq) return;
-    const allowed = new Set(["device", "physical_device", "entity", "helper"]);
-    const rows = (data.results || []).filter((item) => allowed.has(item.kind)).slice(0, 30);
+    const rows = data.devices || [];
     results.hidden = !rows.length;
     results.innerHTML = rows.map((item) => `
       <li data-id="${esc(item.node_id)}" data-name="${esc(item.name)}">
         <strong>${esc(item.name)}</strong>
-        <span class="meta">${esc([kindLabel(item.kind), item.device_name, item.integration, item.area].filter(Boolean).join(" · "))}</span>
+        <span class="meta">${esc([kindLabel(item.kind), item.integration, item.area, item.manufacturer_model].filter(Boolean).join(" · "))}</span>
       </li>`).join("");
     results.querySelectorAll("li").forEach((row) => {
       row.addEventListener("click", () => {
@@ -1274,8 +1274,8 @@ async function renderWhatIf(params) {
         </div>
         <input type="hidden" id="whatif-action" value="${esc(action)}">
         <div class="whatif-grid">
-          ${whatifPickerHtml("whatif-source", action === "add" ? "Similar device or entity (optional)" : "Current device or entity")}
-          <div id="whatif-target-wrap"${action === "add" ? " hidden" : ""}>${whatifPickerHtml("whatif-target", "Replacement device or entity (optional)")}</div>
+          ${whatifPickerHtml("whatif-source", action === "add" ? "Similar hardware (optional)" : "Current hardware")}
+          <div id="whatif-target-wrap"${action === "add" ? " hidden" : ""}>${whatifPickerHtml("whatif-target", "Replacement hardware (optional)")}</div>
           <label class="field whatif-add-only"${action === "add" ? "" : " hidden"}><span>New device name</span><input id="whatif-name" type="text" value="${esc(name)}" placeholder="Kitchen lamp"></label>
           <label class="field whatif-add-only"${action === "add" ? "" : " hidden"}><span>Area</span><select id="whatif-area">${areaOptions}</select></label>
         </div>
@@ -1305,7 +1305,7 @@ async function renderWhatIf(params) {
       const mapWrap = document.querySelector("#whatif-map-wrap");
       if (mapWrap) mapWrap.hidden = adding;
       const sourceLabel = document.querySelector('[data-whatif-picker="whatif-source"] .field span');
-      if (sourceLabel) sourceLabel.textContent = adding ? "Similar device or entity (optional)" : "Current device or entity";
+      if (sourceLabel) sourceLabel.textContent = adding ? "Similar hardware (optional)" : "Current hardware";
       const keep = document.querySelector("#whatif-keep");
       if (button.dataset.action === "upgrade") keep.checked = true;
       if (button.dataset.action !== "upgrade") keep.checked = false;
