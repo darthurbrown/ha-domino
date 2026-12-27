@@ -4,7 +4,7 @@
 
 - What-if simulator for adding, swapping, or upgrading a device or its entities, including remapping needs and optional Home Assistant replacement steps for a physical device.
 - Refresh no longer fails when a configured integration depends on another configured integration that sorts later.
-- What-if swap and upgrade pickers list physical hardware only, including parent devices for channels, sensors, and other child records. Disabled duplicates are left out.
+- What-if swap and upgrade pickers list physical hardware only, including parent devices for channels, sensors, and other child records. Same-hardware records across integrations are listed once. Disabled duplicates are left out, and a disabled part name still finds the parent.
 
 ## 1.1.3 - 2026-12-19
 

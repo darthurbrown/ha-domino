@@ -22,7 +22,7 @@ Press **Refresh** or wait for the scheduled refresh. Settings can refresh daily,
 
 **What breaks** walks the chain from a device, integration, or automation, including a script it calls and an event another automation listens for, out to the end of the chain. **Everything involved** lists the triggers, templates, scripts, devices and dashboards that belong to one automation or script.
 
-**What-if** simulates adding, swapping, or upgrading a device or its entities. Swap and upgrade choose physical hardware only, and a channel, child record, or via-device part resolves to the parent device. Disabled duplicates are left out. It lists affected items and remapping needs, and can include the Home Assistant steps to replace or upgrade a physical device. It does not change Home Assistant.
+**What-if** simulates adding, swapping, or upgrading a device or its entities. Swap and upgrade choose physical hardware only. Same-hardware records across integrations resolve to one device, and a channel, child record, or via-device part resolves to the parent device. Disabled duplicates are left out. It lists affected items and remapping needs, and can include the Home Assistant steps to replace or upgrade a physical device. It does not change Home Assistant.
 
 When two HA device records are the same hardware, group them as a physical device. What breaks then shows the combined blast radius.
 

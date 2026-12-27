@@ -251,11 +251,12 @@ def test_hardware_picker_lists_parent_hardware_not_parts(demo_db):
         temperature = list_whatif_hardware(demo_db._conn, q="Office temperature")
         television = list_whatif_hardware(demo_db._conn, q="Television")
         kitchen = list_whatif_hardware(demo_db._conn, q="Kitchen main light")
+        ups = list_whatif_hardware(demo_db._conn, q="PowerKeep UPS")
         physical_id = physical_id_for(demo_db._conn, "device:dev_tv_local")
     names = _hardware_names(empty)
     ids = _hardware_ids(empty)
     assert empty["total"] == len(empty["devices"])
-    assert empty["total"] > 20
+    assert empty["total"] >= 20
     assert "Kitchen main light" in names
     assert "Hall motion" in names
     assert "Office climate" in names
@@ -278,6 +279,8 @@ def test_hardware_picker_lists_parent_hardware_not_parts(demo_db):
     assert _hardware_names(temperature) == {"Office climate"}
     assert _hardware_names(television) == {"Living room TV"}
     assert "Kitchen main light" in _hardware_names(kitchen)
+    assert len(ups["devices"]) == 1
+    assert ups["devices"][0]["name"] == "PowerKeep UPS"
 
 
 def test_selecting_a_child_or_sensor_simulates_the_parent_hardware(demo_db):
@@ -307,6 +310,11 @@ def _split_hardware_db(tmp_path):
             {"entry_id": "ce_zha", "domain": "zha", "title": "ZHA", "state": "loaded"},
             {"entry_id": "ce_esphome", "domain": "esphome", "title": "ESPHome", "state": "loaded"},
             {"entry_id": "ce_smartthings", "domain": "smartthings", "title": "SmartThings", "state": "loaded"},
+            {"entry_id": "ce_cast", "domain": "cast", "title": "Cast", "state": "loaded"},
+            {"entry_id": "ce_samsung", "domain": "samsungtv", "title": "Samsung TV", "state": "loaded"},
+            {"entry_id": "ce_sonos", "domain": "sonos", "title": "Sonos", "state": "loaded"},
+            {"entry_id": "ce_mass", "domain": "music_assistant", "title": "Music Assistant", "state": "loaded"},
+            {"entry_id": "ce_ble", "domain": "private_ble_device", "title": "Private BLE Device", "state": "loaded"},
         ],
         "manifests": [
             {"domain": "shelly", "name": "Shelly", "dependencies": []},
@@ -314,6 +322,11 @@ def _split_hardware_db(tmp_path):
             {"domain": "zha", "name": "ZHA", "dependencies": []},
             {"domain": "esphome", "name": "ESPHome", "dependencies": []},
             {"domain": "smartthings", "name": "SmartThings", "dependencies": []},
+            {"domain": "cast", "name": "Cast", "dependencies": []},
+            {"domain": "samsungtv", "name": "Samsung TV", "dependencies": []},
+            {"domain": "sonos", "name": "Sonos", "dependencies": []},
+            {"domain": "music_assistant", "name": "Music Assistant", "dependencies": ["sonos"]},
+            {"domain": "private_ble_device", "name": "Private BLE Device", "dependencies": []},
         ],
         "devices": [
             {
@@ -335,7 +348,7 @@ def _split_hardware_db(tmp_path):
                 "area_id": "garage",
                 "via_device_id": "dev_3em",
                 "config_entries": ["ce_esphome"],
-                "connections": [["mac", "8C:4F:00:8F:A5:54"]],
+                "connections": [["mac", "8C:4F:00:8F:A5:56"]],
                 "identifiers": [["esphome", "shellypro3em-8c4f008fa554"]],
                 "labels": [],
             },
@@ -393,8 +406,41 @@ def _split_hardware_db(tmp_path):
                 "model": "QLED",
                 "area_id": "garage",
                 "config_entries": ["ce_smartthings"],
-                "connections": [],
+                "connections": [["mac", "02:11:22:33:44:55"]],
                 "identifiers": [["smartthings", "tv"]],
+                "labels": [],
+            },
+            {
+                "id": "dev_tv_smart",
+                "name": "65 QLED Smart",
+                "manufacturer": "Samsung",
+                "model": "QLED",
+                "area_id": "garage",
+                "config_entries": ["ce_smartthings"],
+                "connections": [["mac", "02:11:22:33:44:55"]],
+                "identifiers": [["smartthings", "tv-smart"]],
+                "labels": [],
+            },
+            {
+                "id": "dev_tv_cast",
+                "name": '65" QLED',
+                "manufacturer": "Samsung",
+                "model": "QLED",
+                "area_id": "garage",
+                "config_entries": ["ce_cast"],
+                "connections": [["mac", "02:11:22:33:44:55"]],
+                "identifiers": [["cast", "tv"]],
+                "labels": [],
+            },
+            {
+                "id": "dev_tv_local",
+                "name": '65" QLED (Local)',
+                "manufacturer": "Samsung",
+                "model": "QLED",
+                "area_id": "garage",
+                "config_entries": ["ce_samsung"],
+                "connections": [["mac", "02:11:22:33:44:55"]],
+                "identifiers": [["samsungtv", "tv"]],
                 "labels": [],
             },
             {
@@ -403,6 +449,7 @@ def _split_hardware_db(tmp_path):
                 "manufacturer": "Samsung",
                 "model": "QLED",
                 "area_id": "garage",
+                "disabled_by": "user",
                 "via_device_id": "dev_tv",
                 "config_entries": ["ce_smartthings"],
                 "connections": [],
@@ -415,6 +462,7 @@ def _split_hardware_db(tmp_path):
                 "manufacturer": "Samsung",
                 "model": "QLED",
                 "area_id": "garage",
+                "disabled_by": "user",
                 "via_device_id": "dev_tv",
                 "config_entries": ["ce_smartthings"],
                 "connections": [],
@@ -467,6 +515,30 @@ def _split_hardware_db(tmp_path):
                 "labels": [],
             },
             {
+                "id": "dev_multiplus",
+                "name": "Multiplus-II",
+                "manufacturer": "Victron",
+                "model": "MultiPlus-II 48/5000",
+                "area_id": "garage",
+                "via_device_id": "dev_cerbo",
+                "config_entries": ["ce_victron"],
+                "connections": [],
+                "identifiers": [["victron_gx", "vebus_0"]],
+                "labels": [],
+            },
+            {
+                "id": "dev_shunt",
+                "name": "SmartShunt",
+                "manufacturer": "Victron",
+                "model": "SmartShunt 500A",
+                "area_id": "garage",
+                "via_device_id": "dev_cerbo",
+                "config_entries": ["ce_victron"],
+                "connections": [],
+                "identifiers": [["victron_gx", "battery_0"]],
+                "labels": [],
+            },
+            {
                 "id": "dev_mppt",
                 "name": "SmartSolar MPPT",
                 "manufacturer": "Victron",
@@ -488,6 +560,94 @@ def _split_hardware_db(tmp_path):
                 "config_entries": ["ce_victron"],
                 "connections": [],
                 "identifiers": [["victron_gx", "solarcharger_0-out"]],
+                "labels": [],
+            },
+            {
+                "id": "dev_sonos_bed",
+                "name": "Bedroom",
+                "manufacturer": "Sonos",
+                "model": "Era 100 SL",
+                "area_id": "garage",
+                "config_entries": ["ce_sonos"],
+                "connections": [["mac", "02:AA:00:00:00:01"]],
+                "identifiers": [["sonos", "bed"]],
+                "labels": [],
+            },
+            {
+                "id": "dev_sonos_bed_mass",
+                "name": "Bedroom",
+                "manufacturer": "Sonos",
+                "model": "Era 100 SL",
+                "area_id": "garage",
+                "config_entries": ["ce_mass"],
+                "connections": [["mac", "02:AA:00:00:00:01"]],
+                "identifiers": [["music_assistant", "bed"]],
+                "labels": [],
+            },
+            {
+                "id": "dev_sonos_kitchen",
+                "name": "Kitchen",
+                "manufacturer": "Sonos",
+                "model": "Era 100 SL",
+                "area_id": "garage",
+                "config_entries": ["ce_sonos"],
+                "connections": [["mac", "02:AA:00:00:00:02"]],
+                "identifiers": [["sonos", "kitchen"]],
+                "labels": [],
+            },
+            {
+                "id": "dev_sonos_kitchen_mass",
+                "name": "Kitchen",
+                "manufacturer": "Sonos",
+                "model": "Era 100 SL",
+                "area_id": "garage",
+                "config_entries": ["ce_mass"],
+                "connections": [["mac", "02:AA:00:00:00:02"]],
+                "identifiers": [["music_assistant", "kitchen"]],
+                "labels": [],
+            },
+            {
+                "id": "dev_voice",
+                "name": "Home Assistant Voice 0b0713",
+                "manufacturer": "Nabu Casa",
+                "model": "Home Assistant Voice",
+                "area_id": "garage",
+                "config_entries": ["ce_esphome"],
+                "connections": [["mac", "02:BB:00:00:0B:07"]],
+                "identifiers": [["esphome", "voice-0b0713"]],
+                "labels": [],
+            },
+            {
+                "id": "dev_voice_ble",
+                "name": "Home Assistant Voice 0b0713",
+                "manufacturer": "Nabu Casa",
+                "model": "Home Assistant Voice",
+                "area_id": "garage",
+                "config_entries": ["ce_ble"],
+                "connections": [["mac", "02:BB:00:00:0B:07"]],
+                "identifiers": [["private_ble_device", "voice-0b0713"]],
+                "labels": [],
+            },
+            {
+                "id": "dev_ble",
+                "name": "Private BLE Device cc56f3",
+                "manufacturer": "Example",
+                "model": "BLE",
+                "area_id": "garage",
+                "config_entries": ["ce_ble"],
+                "connections": [["bluetooth", "02:CC:00:00:56:F3"]],
+                "identifiers": [["private_ble_device", "cc56f3"]],
+                "labels": [],
+            },
+            {
+                "id": "dev_ble_esphome",
+                "name": "Private BLE Device cc56f3",
+                "manufacturer": "Example",
+                "model": "BLE",
+                "area_id": "garage",
+                "config_entries": ["ce_esphome"],
+                "connections": [["bluetooth", "02:CC:00:00:56:F3"]],
+                "identifiers": [["esphome", "cc56f3"]],
                 "labels": [],
             },
             {
@@ -563,11 +723,17 @@ def test_shelly_channel_and_victron_parts_resolve_to_parent_hardware(tmp_path):
         )
     names = _hardware_names(empty)
     assert names == {
+        "Bedroom",
         "Cerbo GX",
         "Coffee Light",
         "Family Room",
         "Grid Meter",
         "Hall motion",
+        "Home Assistant Voice 0b0713",
+        "Kitchen",
+        "Multiplus-II",
+        "Private BLE Device cc56f3",
+        "SmartShunt",
         "SmartSolar MPPT",
         '65" QLED',
     }
@@ -577,15 +743,26 @@ def test_shelly_channel_and_victron_parts_resolve_to_parent_hardware(tmp_path):
     assert 'Sound Sensor - 65" QLED' not in names
     assert 'Light Sensor - 65" QLED' not in names
     assert "shellypro3em-8c4f008fa554" not in names
+    assert "65 QLED Smart" not in names
+    assert '65" QLED (Local)' not in names
     assert "Load output 1" not in names
     assert "Grid L1 power" not in names
     assert sum(1 for item in empty["devices"] if item["name"] == "Coffee Light") == 1
     assert sum(1 for item in empty["devices"] if item["name"] == "Family Room") == 2
+    assert sum(1 for item in empty["devices"] if item["name"] == "Bedroom") == 1
+    assert sum(1 for item in empty["devices"] if item["name"] == "Kitchen") == 1
+    assert sum(1 for item in empty["devices"] if item["name"] == '65" QLED') == 1
     assert {item["node_id"] for item in coffee["devices"]} == {"device:dev_coffee"}
     assert {item["node_id"] for item in family["devices"]} == {"device:dev_family_light", "device:dev_family_fan"}
     assert _hardware_names(grid) == {"Grid Meter"}
     assert _hardware_names(relay) == {"Cerbo GX"}
-    assert _hardware_names(tv_sensor) == {'65" QLED'}
+    assert len(tv_sensor["devices"]) == 1
+    assert tv_sensor["devices"][0]["node_id"] in {
+        "device:dev_tv",
+        "device:dev_tv_smart",
+        "device:dev_tv_cast",
+        "device:dev_tv_local",
+    }
     assert _hardware_names(esphome) == {"Grid Meter"}
     assert relay_lift["source"]["node_id"] == "device:dev_cerbo"
     assert _hardware_names(yield_today) == {"SmartSolar MPPT"}
@@ -594,6 +771,55 @@ def test_shelly_channel_and_victron_parts_resolve_to_parent_hardware(tmp_path):
     assert lifted["source"]["node_id"] == "device:dev_3em"
     assert lifted["source"]["name"] == "Grid Meter"
     assert "entity:sensor.grid_l1_power" in {item["node_id"] for item in lifted["entities"]["source"]}
+
+
+def test_same_hardware_records_collapse_and_disabled_parts_find_the_parent(tmp_path):
+    db = _split_hardware_db(tmp_path)
+    with db._lock:
+        empty = list_whatif_hardware(db._conn)
+        smart = list_whatif_hardware(db._conn, q="65 QLED Smart")
+        local = list_whatif_hardware(db._conn, q='65" QLED (Local)')
+        qled = list_whatif_hardware(db._conn, q='65" QLED')
+        sound = list_whatif_hardware(db._conn, q='Sound Sensor - 65" QLED')
+        light = list_whatif_hardware(db._conn, q='Light Sensor - 65" QLED')
+        bedroom = list_whatif_hardware(db._conn, q="Bedroom")
+        kitchen = list_whatif_hardware(db._conn, q="Kitchen")
+        voice = list_whatif_hardware(db._conn, q="0b0713")
+        ble = list_whatif_hardware(db._conn, q="cc56f3")
+        esphome = list_whatif_hardware(db._conn, q="shellypro3em-8c4f008fa554")
+        victron = list_whatif_hardware(db._conn, q="Victron")
+        lifted = simulate(
+            db._conn,
+            spec_from_mapping({"action": "upgrade", "source": "device:dev_tv_local"}),
+        )
+        sonos = simulate(
+            db._conn,
+            spec_from_mapping({"action": "upgrade", "source": "device:dev_sonos_bed_mass"}),
+        )
+    tv_ids = {
+        "device:dev_tv",
+        "device:dev_tv_smart",
+        "device:dev_tv_cast",
+        "device:dev_tv_local",
+    }
+    listed_tv = [item for item in empty["devices"] if item["node_id"] in tv_ids]
+    assert len(listed_tv) == 1
+    assert {item["node_id"] for item in smart["devices"]} == {listed_tv[0]["node_id"]}
+    assert {item["node_id"] for item in local["devices"]} == {listed_tv[0]["node_id"]}
+    assert {item["node_id"] for item in qled["devices"]} == {listed_tv[0]["node_id"]}
+    assert {item["node_id"] for item in sound["devices"]} == {listed_tv[0]["node_id"]}
+    assert {item["node_id"] for item in light["devices"]} == {listed_tv[0]["node_id"]}
+    assert len(bedroom["devices"]) == 1
+    assert bedroom["devices"][0]["node_id"] in {"device:dev_sonos_bed", "device:dev_sonos_bed_mass"}
+    assert len(kitchen["devices"]) == 1
+    assert kitchen["devices"][0]["node_id"] in {"device:dev_sonos_kitchen", "device:dev_sonos_kitchen_mass"}
+    assert bedroom["devices"][0]["node_id"] != kitchen["devices"][0]["node_id"]
+    assert len(voice["devices"]) == 1
+    assert len(ble["devices"]) == 1
+    assert _hardware_names(esphome) == {"Grid Meter"}
+    assert _hardware_names(victron) == {"Cerbo GX", "Multiplus-II", "SmartShunt", "SmartSolar MPPT"}
+    assert lifted["source"]["node_id"] == listed_tv[0]["node_id"]
+    assert sonos["source"]["node_id"] == bedroom["devices"][0]["node_id"]
 
 
 def test_hardware_picker_api_returns_the_full_hardware_list(demo_db):
