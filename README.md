@@ -12,6 +12,7 @@ It runs in the sidebar as **Domino**, through ingress. It never calls a service,
 
 What Domino adds:
 
+- A what-if simulator. Add, swap, or upgrade a device or its entities and see what would be affected and what would need remapping, without changing Home Assistant.
 - The full cascade. A script call, and an event that script fires which another automation listens for, are followed to the end of the chain.
 - A nightly diff of what changed.
 - Purchase and warranty notes, with CSV import and export.
@@ -41,6 +42,13 @@ Home Assistant's Related lookup follows the registry one step: the device, its e
 - Related has no page for everything involved in one automation, no list of what changed since yesterday, and nowhere to write a warranty date.
 
 ![Everything involved in Goodnight: the script it calls, the scene, the lights, the Hue integration, and the dashboards those lights appear on.](docs/images/goodnight-involved.png)
+
+## What the next release adds
+
+Not released.
+
+- What-if simulator. Choose add, swap, or upgrade, then see entity mapping, affected items, and remapping needs. An optional checklist lists the Home Assistant steps to replace or upgrade a physical device, including every grouped HA record, what still points at the old entities, and what to remap.
+- Refresh no longer fails when a configured integration depends on another configured integration whose domain sorts later.
 
 ## What 1.1.3 adds
 
@@ -91,7 +99,7 @@ Released 2026-12-19.
 - Discovers devices, entities, areas, floors, labels, integrations and config entries, automations, scripts, scenes, helpers, dashboards and, when the Supervisor allows it, installed apps.
 - Finds entity references inside templates and dashboard cards, including stacks, sections, mushroom cards and button actions. Templates are scanned as text. They are never executed.
 - Stores nodes and relationships in SQLite. The file is `/data/system-map.db`, which Home Assistant backs up with the app.
-- Overview, search, an item page (Uses and Used by), **What breaks if this goes away**, **Everything involved**, and **What changed** since the previous refresh.
+- Overview, search, an item page (Uses and Used by), **What breaks if this goes away**, **Everything involved**, **What-if**, and **What changed** since the previous refresh.
 - Refreshes nightly, and whenever you press Refresh. The first refresh is a baseline and does not list the whole system as new.
 
 ![What changed between the two Cedar House refreshes: a bedroom light appeared, a porch light disappeared, and the UPS integration went into setup retry.](docs/images/changes.png)

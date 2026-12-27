@@ -231,10 +231,19 @@ function haLink(path) {
   return `<a href="${esc(path)}" target="_top" rel="noopener">Open in Home Assistant</a>`;
 }
 
+function whatIfLink(node) {
+  if (!node) return "";
+  const kinds = new Set(["device", "physical_device", "entity", "helper"]);
+  if (!kinds.has(node.kind)) return "";
+  const action = node.kind === "entity" || node.kind === "helper" ? "swap" : "upgrade";
+  return `<a class="tool" href="#/whatif?action=${encodeURIComponent(action)}&source=${encodeURIComponent(node.node_id)}">What-if</a>`;
+}
+
 function printHref(kind, id) {
   if (kind === "loops") return "print/loops";
   if (kind === "inventory") return "print/inventory";
   if (kind === "loop") return `print/loop?id=${encodeURIComponent(id)}`;
+  if (kind === "whatif") return `print/whatif?${id}`;
   return `print/impact?id=${encodeURIComponent(id)}`;
 }
 
@@ -783,6 +792,7 @@ async function renderItem(nodeId) {
     <div class="row-actions">
       <a class="tool" href="#/impact/${encodeURIComponent(impactId)}">What breaks</a>
       <a class="tool" href="#/involved/${encodeURIComponent(node.node_id)}">Everything involved</a>
+      ${whatIfLink(node)}
       ${printButton("impact", impactId)}
       ${haLink(node.ha_path)}
     </div>`;
@@ -1097,6 +1107,270 @@ async function renderImpact(nodeId) {
     <section class="section"><h2>Further along the chain</h2>${impactTable(data.chain)}</section>
     ${(data.links || []).length ? `<section class="section"><h2>Links to affected pages</h2><p class="meta">These pages reach an affected page by navigation, including through other links. They do not use this item, so they are not part of what breaks.</p>${linkTable(data.links)}</section>` : ""}
   `);
+}
+
+function whatifQuery(params) {
+  const query = new URLSearchParams();
+  ["action", "source", "target", "area", "name", "entities", "map", "keep_ids", "steps"].forEach((key) => {
+    const value = params.get(key);
+    if (value) query.set(key, value);
+  });
+  return query;
+}
+
+function whatifPickerHtml(id, label) {
+  return `<div class="whatif-picker" data-whatif-picker="${esc(id)}">
+    <label class="field"><span>${esc(label)}</span><input class="whatif-search" type="search" placeholder="Search devices or entities" autocomplete="off"></label>
+    <ul class="picker-results" hidden></ul>
+    <p class="meta whatif-chosen" hidden></p>
+    <input type="hidden" class="whatif-id" id="${esc(id)}" value="">
+  </div>`;
+}
+
+function bindWhatifPicker(id, initialId, initialName) {
+  const root = document.querySelector(`[data-whatif-picker="${id}"]`);
+  if (!root) return;
+  const search = root.querySelector(".whatif-search");
+  const results = root.querySelector(".picker-results");
+  const chosen = root.querySelector(".whatif-chosen");
+  const hidden = root.querySelector(".whatif-id");
+  const showChosen = (nodeId, name) => {
+    hidden.value = nodeId || "";
+    if (!nodeId) {
+      chosen.hidden = true;
+      chosen.textContent = "";
+      return;
+    }
+    chosen.hidden = false;
+    chosen.innerHTML = `<a href="${itemHref(nodeId)}">${esc(name || nodeId)}</a> <button type="button" class="tool whatif-clear">Clear</button>`;
+    chosen.querySelector(".whatif-clear").addEventListener("click", () => showChosen("", ""));
+  };
+  if (initialId) showChosen(initialId, initialName || initialId);
+  let searchSeq = 0;
+  const load = async () => {
+    const q = search.value.trim();
+    const mine = ++searchSeq;
+    const data = await api(`api/search?q=${encodeURIComponent(q)}&include_disabled=true`);
+    if (mine !== searchSeq) return;
+    const allowed = new Set(["device", "physical_device", "entity", "helper"]);
+    const rows = (data.results || []).filter((item) => allowed.has(item.kind)).slice(0, 30);
+    results.hidden = !rows.length;
+    results.innerHTML = rows.map((item) => `
+      <li data-id="${esc(item.node_id)}" data-name="${esc(item.name)}">
+        <strong>${esc(item.name)}</strong>
+        <span class="meta">${esc([kindLabel(item.kind), item.device_name, item.integration, item.area].filter(Boolean).join(" · "))}</span>
+      </li>`).join("");
+    results.querySelectorAll("li").forEach((row) => {
+      row.addEventListener("click", () => {
+        showChosen(row.dataset.id, row.dataset.name);
+        results.hidden = true;
+        search.value = "";
+      });
+    });
+  };
+  search.addEventListener("focus", () => { load().catch((error) => showError(error.message)); });
+  search.addEventListener("input", () => { load().catch((error) => showError(error.message)); });
+}
+
+function remapTable(rows, empty) {
+  const html = (rows || []).map((row) => {
+    const node = row.node || {};
+    const oldId = (row.old_entity && (row.old_entity.entity_id || row.old_entity.node_id)) || "";
+    const newId = (row.new_entity && (row.new_entity.entity_id || row.new_entity.node_id)) || "";
+    return `<tr>
+      <td class="col-main">${nodeLink(node, { hideKind: true, hideState: true })}</td>
+      <td class="col-fit">${esc(row.rel_label || "")}</td>
+      <td class="mono">${esc(oldId)}${newId ? ` → ${esc(newId)}` : ""}</td>
+      <td>${esc(row.reason || "")}</td>
+      <td class="col-kind col-fit">${chip(node.kind)}</td>
+    </tr>`;
+  });
+  return alignedTable([
+    { label: "Name", className: "col-main" },
+    { label: "How", className: "col-fit" },
+    { label: "Entity", className: "col-context" },
+    { label: "Remap", className: "col-context" },
+    { label: "Kind", className: "col-kind col-fit" },
+  ], html, empty);
+}
+
+function mappingTable(rows) {
+  const html = (rows || []).map((row) => {
+    const old = row.from || {};
+    const next = row.to || {};
+    const oldLabel = old.node_id
+      ? `${nodeLink(old, { hideKind: true, hideState: true })} <span class="mono meta">${esc(old.entity_id || old.node_id)}</span>`
+      : `<span class="meta">—</span>`;
+    const newLabel = next.hypothetical || !next.node_id
+      ? `<span class="mono">${esc(next.entity_id || next.name || "—")}</span>`
+      : `${nodeLink(next, { hideKind: true, hideState: true })} <span class="mono meta">${esc(next.entity_id || next.node_id)}</span>`;
+    return `<tr>
+      <td class="col-main">${oldLabel}</td>
+      <td class="col-main">${newLabel}</td>
+      <td class="col-fit">${esc(row.status || "")}</td>
+      <td>${esc(row.reason || "")}</td>
+    </tr>`;
+  });
+  return alignedTable([
+    { label: "Current", className: "col-main" },
+    { label: "Replacement", className: "col-main" },
+    { label: "Status", className: "col-fit" },
+    { label: "Why", className: "col-context" },
+  ], html, "No entities to map.");
+}
+
+function whatifSteps(steps) {
+  if (!steps || !steps.length) return "";
+  return steps.map((step) => {
+    const items = (step.items || []).length
+      ? `<ul class="list">${step.items.map((item) => `<li>${item.node_id ? `<a href="${itemHref(item.node_id)}">${esc(item.name)}</a>` : esc(item.name)}${item.detail ? ` <span class="meta">${esc(item.detail)}</span>` : ""}</li>`).join("")}</ul>`
+      : "";
+    return `<article class="whatif-step"><h3>${esc(step.n)}. ${esc(step.title)}</h3><p class="meta">${esc(step.detail || "")}</p>${items}</article>`;
+  }).join("");
+}
+
+async function renderWhatIf(params) {
+  const filters = await api("api/filters");
+  const action = params.get("action") || "swap";
+  const source = params.get("source") || "";
+  const target = params.get("target") || "";
+  const area = params.get("area") || "";
+  const name = params.get("name") || "";
+  const entities = params.get("entities") || "";
+  const map = params.get("map") || "";
+  const keepIds = params.get("keep_ids");
+  const steps = params.get("steps") === "1" || params.get("steps") === "true";
+  const ran = Boolean(params.get("action") && (source || name || entities || action === "add"));
+  let sourceName = source;
+  let targetName = target;
+  if (source) {
+    try {
+      const detail = await api(`api/node?id=${encodeURIComponent(source)}`);
+      sourceName = detail.node.name;
+    } catch (error) { /* keep the id */ }
+  }
+  if (target) {
+    try {
+      const detail = await api(`api/node?id=${encodeURIComponent(target)}`);
+      targetName = detail.node.name;
+    } catch (error) { /* keep the id */ }
+  }
+  const areaOptions = [`<option value="">Any area</option>`].concat(
+    (filters.areas || []).map((item) => `<option value="${esc(item.node_id)}"${item.node_id === area ? " selected" : ""}>${esc(item.name)}</option>`)
+  ).join("");
+  page("What-if", `
+    <div class="page-head">
+      <div>
+        <h1>What-if simulator</h1>
+        <p class="lede">Simulate adding, swapping, or upgrading a device or its entities. Domino shows what would be affected and what would need remapping. Home Assistant is not changed.</p>
+      </div>
+    </div>
+    <article class="card">
+      <form id="whatif-form" class="whatif-form">
+        <div class="whatif-actions" role="group" aria-label="What-if action">
+          <button type="button" class="tool" data-action="add" aria-pressed="${action === "add" ? "true" : "false"}">Add</button>
+          <button type="button" class="tool" data-action="swap" aria-pressed="${action === "swap" ? "true" : "false"}">Swap</button>
+          <button type="button" class="tool" data-action="upgrade" aria-pressed="${action === "upgrade" ? "true" : "false"}">Upgrade</button>
+        </div>
+        <input type="hidden" id="whatif-action" value="${esc(action)}">
+        <div class="whatif-grid">
+          ${whatifPickerHtml("whatif-source", action === "add" ? "Similar device or entity (optional)" : "Current device or entity")}
+          <div id="whatif-target-wrap"${action === "add" ? " hidden" : ""}>${whatifPickerHtml("whatif-target", "Replacement device or entity (optional)")}</div>
+          <label class="field whatif-add-only"${action === "add" ? "" : " hidden"}><span>New device name</span><input id="whatif-name" type="text" value="${esc(name)}" placeholder="Kitchen lamp"></label>
+          <label class="field whatif-add-only"${action === "add" ? "" : " hidden"}><span>Area</span><select id="whatif-area">${areaOptions}</select></label>
+        </div>
+        <label class="field whatif-add-only"${action === "add" ? "" : " hidden"}><span>Entity ids (optional, comma-separated)</span><input id="whatif-entities" type="text" value="${esc(entities)}" placeholder="light.kitchen_lamp, sensor.kitchen_lamp_power"></label>
+        <label class="field"${action === "add" ? " hidden" : ""} id="whatif-map-wrap"><span>Manual entity map (optional, old=new)</span><input id="whatif-map" type="text" value="${esc(map)}" placeholder="light.kitchen_main=light.kitchen_lamp"></label>
+        <div class="toggle-row">
+          <label><input type="checkbox" id="whatif-keep"${(keepIds === null ? action === "upgrade" : keepIds === "1" || keepIds === "true") ? " checked" : ""}> Keep entity ids on upgrade</label>
+          <label><input type="checkbox" id="whatif-steps"${steps ? " checked" : ""}> Include Home Assistant replacement steps</label>
+        </div>
+        <p class="row-actions"><button type="submit" class="tool accent">Run simulation</button></p>
+      </form>
+    </article>
+    <div id="whatif-result"></div>
+  `, "whatif");
+  bindWhatifPicker("whatif-source", source, sourceName);
+  bindWhatifPicker("whatif-target", target, targetName);
+  document.querySelectorAll(".whatif-actions [data-action]").forEach((button) => {
+    button.addEventListener("click", () => {
+      document.querySelector("#whatif-action").value = button.dataset.action;
+      document.querySelectorAll(".whatif-actions [data-action]").forEach((item) => {
+        item.setAttribute("aria-pressed", item === button ? "true" : "false");
+      });
+      const adding = button.dataset.action === "add";
+      document.querySelectorAll(".whatif-add-only").forEach((field) => { field.hidden = !adding; });
+      const targetWrap = document.querySelector("#whatif-target-wrap");
+      if (targetWrap) targetWrap.hidden = adding;
+      const mapWrap = document.querySelector("#whatif-map-wrap");
+      if (mapWrap) mapWrap.hidden = adding;
+      const sourceLabel = document.querySelector('[data-whatif-picker="whatif-source"] .field span');
+      if (sourceLabel) sourceLabel.textContent = adding ? "Similar device or entity (optional)" : "Current device or entity";
+      const keep = document.querySelector("#whatif-keep");
+      if (button.dataset.action === "upgrade") keep.checked = true;
+      if (button.dataset.action !== "upgrade") keep.checked = false;
+    });
+  });
+  document.querySelector("#whatif-form").addEventListener("submit", (event) => {
+    event.preventDefault();
+    const query = new URLSearchParams();
+    query.set("action", document.querySelector("#whatif-action").value || "swap");
+    const sourceId = document.querySelector("#whatif-source").value;
+    const targetId = document.querySelector("#whatif-target").value;
+    if (sourceId) query.set("source", sourceId);
+    if (targetId) query.set("target", targetId);
+    const nextName = document.querySelector("#whatif-name").value.trim();
+    const nextArea = document.querySelector("#whatif-area").value;
+    const nextEntities = document.querySelector("#whatif-entities").value.trim();
+    const nextMap = document.querySelector("#whatif-map").value.trim();
+    if (nextName) query.set("name", nextName);
+    if (nextArea) query.set("area", nextArea);
+    if (nextEntities) query.set("entities", nextEntities);
+    if (nextMap) query.set("map", nextMap);
+    query.set("keep_ids", document.querySelector("#whatif-keep").checked ? "1" : "0");
+    query.set("steps", document.querySelector("#whatif-steps").checked ? "1" : "0");
+    go(`#/whatif?${query.toString()}`);
+  });
+  if (!ran || (action !== "add" && !source)) return;
+  const query = whatifQuery(params);
+  if (!query.get("action")) query.set("action", action);
+  let data;
+  try {
+    data = await api(`api/whatif?${query.toString()}`);
+  } catch (error) {
+    document.querySelector("#whatif-result").innerHTML = `<p class="empty">${esc(error.message)}</p>`;
+    return;
+  }
+  const physical = data.physical;
+  const members = physical && physical.members
+    ? `<p class="meta">HA device records: ${physical.members.map((member) => `<a href="${itemHref(member.node_id)}">${esc(member.name)}</a>`).join(", ")}</p>`
+    : "";
+  const printQuery = whatifQuery(params).toString();
+  const lost = ((data.affected || {}).lost || []).map((node) => ({ node }));
+  document.querySelector("#whatif-result").innerHTML = `
+    <div class="page-head section">
+      <div>
+        <h2>${esc(data.source && data.source.name ? data.source.name : (data.target && data.target.name) || "Simulation")}</h2>
+        ${physical ? `<p class="lede">Physical device at the top. The simulation covers every grouped HA device record.</p>` : ""}
+        ${members}
+      </div>
+      <div class="row-actions">
+        <a class="tool" href="${esc(printHref("whatif", printQuery))}">Print / Save as PDF</a>
+        ${data.source && data.source.node_id ? `<a class="tool" href="#/impact/${encodeURIComponent(data.source.node_id)}">What breaks</a>` : ""}
+      </div>
+    </div>
+    <p class="callout">${esc(data.summary)}</p>
+    ${(data.notes || []).map((note) => `<p class="meta">${esc(note)}</p>`).join("")}
+    <section class="section"><h2>Entity mapping</h2>${mappingTable((data.entities || {}).mapping)}</section>
+    <section class="section"><h2>Needs remapping</h2>${remapTable(data.needs_remap, "Nothing recorded needs a remap.")}</section>
+    ${(data.survives || []).length ? `<section class="section"><h2>Survives if the entity ids stay</h2>${remapTable(data.survives, "None.")}</section>` : ""}
+    ${data.action !== "add" ? `
+      <section class="section"><h2>Goes offline with it</h2>${impactTable(lost)}</section>
+      <section class="section"><h2>Affected directly</h2>${impactTable((data.affected || {}).direct)}</section>
+      <section class="section"><h2>Further along the chain</h2>${impactTable((data.affected || {}).chain)}</section>
+    ` : `<section class="section"><h2>Places that may need the new device</h2>${remapTable(data.include, "Nothing recorded uses a similar entity.")}</section>`}
+    ${(data.steps || []).length ? `<section class="section card"><h2>Home Assistant steps</h2><p class="meta">These steps are a checklist. Domino does not carry them out.</p>${whatifSteps(data.steps)}</section>` : ""}
+  `;
 }
 
 async function renderInvolved(nodeId) {
@@ -1698,6 +1972,7 @@ async function route() {
     else if (head === "findings") await renderFindings();
     else if (head === "search") await renderSearch(params);
     else if (head === "physical") await renderPhysical();
+    else if (head === "whatif") await renderWhatIf(params);
     else if (head === "item" && parts[1]) await renderItem(decodeURIComponent(parts[1]));
     else if (head === "impact" && parts[1]) await renderImpact(decodeURIComponent(parts[1]));
     else if (head === "involved" && parts[1]) await renderInvolved(decodeURIComponent(parts[1]));
