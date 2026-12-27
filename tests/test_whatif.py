@@ -272,6 +272,7 @@ def test_hardware_picker_lists_parent_hardware_not_parts(demo_db):
     assert "device:dev_sunforge_pv" not in ids
     assert "HASS Bridge: Demo" not in names
     assert "Home Assistant Core" not in names
+    assert "Retired plug" not in names
     assert all(item["kind"] in {"device", "physical_device"} for item in empty["devices"])
     assert _hardware_names(pv) == {"SunForge inverter"}
     assert _hardware_names(temperature) == {"Office climate"}
@@ -304,22 +305,38 @@ def _split_hardware_db(tmp_path):
             {"entry_id": "ce_shelly", "domain": "shelly", "title": "Shelly", "state": "loaded"},
             {"entry_id": "ce_victron", "domain": "victron_gx", "title": "Victron GX", "state": "loaded"},
             {"entry_id": "ce_zha", "domain": "zha", "title": "ZHA", "state": "loaded"},
+            {"entry_id": "ce_esphome", "domain": "esphome", "title": "ESPHome", "state": "loaded"},
+            {"entry_id": "ce_smartthings", "domain": "smartthings", "title": "SmartThings", "state": "loaded"},
         ],
         "manifests": [
             {"domain": "shelly", "name": "Shelly", "dependencies": []},
             {"domain": "victron_gx", "name": "Victron GX", "dependencies": []},
             {"domain": "zha", "name": "ZHA", "dependencies": []},
+            {"domain": "esphome", "name": "ESPHome", "dependencies": []},
+            {"domain": "smartthings", "name": "SmartThings", "dependencies": []},
         ],
         "devices": [
             {
                 "id": "dev_3em",
-                "name": "Shelly Pro 3EM",
+                "name": "Grid Meter",
                 "manufacturer": "Shelly",
                 "model": "Pro 3EM",
                 "area_id": "garage",
                 "config_entries": ["ce_shelly"],
-                "connections": [],
+                "connections": [["mac", "8C:4F:00:8F:A5:54"]],
                 "identifiers": [["shelly", "3em"]],
+                "labels": [],
+            },
+            {
+                "id": "dev_3em_esphome",
+                "name": "shellypro3em-8c4f008fa554",
+                "manufacturer": "Shelly",
+                "model": "Pro 3EM",
+                "area_id": "garage",
+                "via_device_id": "dev_3em",
+                "config_entries": ["ce_esphome"],
+                "connections": [["mac", "8C:4F:00:8F:A5:54"]],
+                "identifiers": [["esphome", "shellypro3em-8c4f008fa554"]],
                 "labels": [],
             },
             {
@@ -343,6 +360,110 @@ def _split_hardware_db(tmp_path):
                 "config_entries": ["ce_victron"],
                 "connections": [],
                 "identifiers": [["victron_gx", "system_0"]],
+                "labels": [],
+            },
+            {
+                "id": "dev_gx_relay_1",
+                "name": "GX internal relay 1",
+                "manufacturer": "Victron",
+                "model": "Cerbo GX",
+                "area_id": "garage",
+                "via_device_id": "dev_cerbo",
+                "config_entries": ["ce_victron"],
+                "connections": [],
+                "identifiers": [["victron_gx", "switch_0"]],
+                "labels": [],
+            },
+            {
+                "id": "dev_gx_relay_2",
+                "name": "GX internal relay 2",
+                "manufacturer": "Victron",
+                "model": "Cerbo GX",
+                "area_id": "garage",
+                "via_device_id": "dev_cerbo",
+                "config_entries": ["ce_victron"],
+                "connections": [],
+                "identifiers": [["victron_gx", "switch_1"]],
+                "labels": [],
+            },
+            {
+                "id": "dev_tv",
+                "name": '65" QLED',
+                "manufacturer": "Samsung",
+                "model": "QLED",
+                "area_id": "garage",
+                "config_entries": ["ce_smartthings"],
+                "connections": [],
+                "identifiers": [["smartthings", "tv"]],
+                "labels": [],
+            },
+            {
+                "id": "dev_tv_sound",
+                "name": 'Sound Sensor - 65" QLED',
+                "manufacturer": "Samsung",
+                "model": "QLED",
+                "area_id": "garage",
+                "via_device_id": "dev_tv",
+                "config_entries": ["ce_smartthings"],
+                "connections": [],
+                "identifiers": [["smartthings", "tv-sound"]],
+                "labels": [],
+            },
+            {
+                "id": "dev_tv_light",
+                "name": 'Light Sensor - 65" QLED',
+                "manufacturer": "Samsung",
+                "model": "QLED",
+                "area_id": "garage",
+                "via_device_id": "dev_tv",
+                "config_entries": ["ce_smartthings"],
+                "connections": [],
+                "identifiers": [["smartthings", "tv-light"]],
+                "labels": [],
+            },
+            {
+                "id": "dev_coffee",
+                "name": "Coffee Light",
+                "manufacturer": "Example",
+                "model": "Bulb",
+                "area_id": "garage",
+                "config_entries": ["ce_zha"],
+                "connections": [],
+                "identifiers": [["zha", "coffee"]],
+                "labels": [],
+            },
+            {
+                "id": "dev_coffee_st",
+                "name": "Coffee Light",
+                "manufacturer": "Example",
+                "model": "Bulb",
+                "area_id": "garage",
+                "disabled_by": "user",
+                "config_entries": ["ce_smartthings"],
+                "connections": [],
+                "identifiers": [["smartthings", "coffee"]],
+                "labels": [],
+            },
+            {
+                "id": "dev_family_light",
+                "name": "Family Room",
+                "manufacturer": "Example",
+                "model": "Light",
+                "area_id": "garage",
+                "config_entries": ["ce_zha"],
+                "connections": [],
+                "identifiers": [["zha", "family-light"]],
+                "labels": [],
+            },
+            {
+                "id": "dev_family_fan",
+                "name": "Family Room",
+                "manufacturer": "Example",
+                "model": "Fan",
+                "area_id": "garage",
+                "config_entries": ["ce_zha"],
+                "connections": [],
+                "identifiers": [["zha", "family-fan"]],
                 "labels": [],
             },
             {
@@ -424,6 +545,11 @@ def test_shelly_channel_and_victron_parts_resolve_to_parent_hardware(tmp_path):
     with db._lock:
         empty = list_whatif_hardware(db._conn)
         grid = list_whatif_hardware(db._conn, q="Grid L1")
+        relay = list_whatif_hardware(db._conn, q="GX internal relay")
+        tv_sensor = list_whatif_hardware(db._conn, q="Sound Sensor")
+        esphome = list_whatif_hardware(db._conn, q="shellypro3em")
+        coffee = list_whatif_hardware(db._conn, q="Coffee Light")
+        family = list_whatif_hardware(db._conn, q="Family Room")
         yield_today = list_whatif_hardware(db._conn, q="Yield today")
         illuminance = list_whatif_hardware(db._conn, q="Hall illuminance")
         output = list_whatif_hardware(db._conn, q="Load output")
@@ -431,16 +557,42 @@ def test_shelly_channel_and_victron_parts_resolve_to_parent_hardware(tmp_path):
             db._conn,
             spec_from_mapping({"action": "upgrade", "source": "device:dev_grid_l1"}),
         )
+        relay_lift = simulate(
+            db._conn,
+            spec_from_mapping({"action": "upgrade", "source": "device:dev_gx_relay_1"}),
+        )
     names = _hardware_names(empty)
-    assert names == {"Cerbo GX", "Hall motion", "Shelly Pro 3EM", "SmartSolar MPPT"}
+    assert names == {
+        "Cerbo GX",
+        "Coffee Light",
+        "Family Room",
+        "Grid Meter",
+        "Hall motion",
+        "SmartSolar MPPT",
+        '65" QLED',
+    }
     assert "Grid L1" not in names
+    assert "GX internal relay 1" not in names
+    assert "GX internal relay 2" not in names
+    assert 'Sound Sensor - 65" QLED' not in names
+    assert 'Light Sensor - 65" QLED' not in names
+    assert "shellypro3em-8c4f008fa554" not in names
     assert "Load output 1" not in names
     assert "Grid L1 power" not in names
-    assert _hardware_names(grid) == {"Shelly Pro 3EM"}
+    assert sum(1 for item in empty["devices"] if item["name"] == "Coffee Light") == 1
+    assert sum(1 for item in empty["devices"] if item["name"] == "Family Room") == 2
+    assert {item["node_id"] for item in coffee["devices"]} == {"device:dev_coffee"}
+    assert {item["node_id"] for item in family["devices"]} == {"device:dev_family_light", "device:dev_family_fan"}
+    assert _hardware_names(grid) == {"Grid Meter"}
+    assert _hardware_names(relay) == {"Cerbo GX"}
+    assert _hardware_names(tv_sensor) == {'65" QLED'}
+    assert _hardware_names(esphome) == {"Grid Meter"}
+    assert relay_lift["source"]["node_id"] == "device:dev_cerbo"
     assert _hardware_names(yield_today) == {"SmartSolar MPPT"}
     assert _hardware_names(illuminance) == {"Hall motion"}
     assert _hardware_names(output) == {"SmartSolar MPPT"}
     assert lifted["source"]["node_id"] == "device:dev_3em"
+    assert lifted["source"]["name"] == "Grid Meter"
     assert "entity:sensor.grid_l1_power" in {item["node_id"] for item in lifted["entities"]["source"]}
 
 

@@ -16,6 +16,7 @@ from collections import defaultdict
 from .display import (
     decode_text,
     format_integration_list,
+    is_disabled_record,
     is_service_device,
     manufacturer_model,
     present_name,
@@ -23,6 +24,7 @@ from .display import (
 from .physical import (
     PHYSICAL_KIND,
     group_detail,
+    hardware_keys,
     members_of,
     parent_device,
     physical_id_for,
@@ -128,7 +130,9 @@ def list_whatif_hardware(conn: sqlite3.Connection, *, q: str = "") -> dict:
 
     Grouped HA records are omitted. The physical device is listed once, and a
     search still matches a member name, integration, or area so the same
-    hardware is not offered twice.
+    hardware is not offered twice. Child channels and via-device parts fold
+    into the parent. Disabled records are left out. Same names stay separate
+    when they are different hardware.
     """
     needle = (q or "").strip().lower()
     grouped = {
@@ -140,6 +144,8 @@ def list_whatif_hardware(conn: sqlite3.Connection, *, q: str = "") -> dict:
         "SELECT * FROM nodes WHERE kind = ? AND present = 1 ORDER BY name COLLATE NOCASE",
         (PHYSICAL_KIND,),
     ):
+        if _physical_disabled(conn, node["node_id"]):
+            continue
         item = _hardware_choice(conn, node, grouped=True)
         if needle and needle not in item["search"]:
             continue
@@ -149,7 +155,9 @@ def list_whatif_hardware(conn: sqlite3.Connection, *, q: str = "") -> dict:
     ):
         if node["node_id"] in grouped:
             continue
-        if _child_parent_id(conn, node["node_id"]):
+        if _part_parent_id(conn, node["node_id"]):
+            continue
+        if _device_disabled(conn, node):
             continue
         item = _hardware_choice(conn, node, grouped=False)
         if item.get("service"):
@@ -381,7 +389,7 @@ def _entities_for_subject(conn: sqlite3.Connection, subject: dict | None) -> lis
     hardware_ids = []
     for device_id in device_ids:
         hardware_ids.append(device_id)
-        hardware_ids.extend(_child_ids(conn, device_id))
+        hardware_ids.extend(_part_ids(conn, device_id))
     for device_id in hardware_ids:
         for row in conn.execute(
             "SELECT src FROM edges WHERE dst = ? AND rel = 'belongs_to_device' ORDER BY src",
@@ -1048,7 +1056,7 @@ def _hardware_choice(conn: sqlite3.Connection, node, *, grouped: bool) -> dict:
         for integration in _integration_names(conn, device_id):
             if integration not in integrations:
                 integrations.append(integration)
-        for child_id in _child_ids(conn, device_id):
+        for child_id in _part_ids(conn, device_id):
             child = _node(conn, child_id)
             if child:
                 child_names.append(child["name"])
@@ -1119,11 +1127,77 @@ def _root_hardware_id(conn: sqlite3.Connection, node_id: str) -> str:
     seen = set()
     while current and current not in seen:
         seen.add(current)
-        parent = _child_parent_id(conn, current)
+        parent = _part_parent_id(conn, current)
         if not parent:
             break
         current = parent
     return physical_id_for(conn, current) or current
+
+
+def _part_parent_id(conn: sqlite3.Connection, device_id: str) -> str:
+    parent = _child_parent_id(conn, device_id)
+    if parent:
+        return parent
+    via = _via_parent_id(conn, device_id)
+    if via and _is_via_part(conn, device_id, via):
+        return via
+    return ""
+
+
+def _via_parent_id(conn: sqlite3.Connection, device_id: str) -> str:
+    row = conn.execute(
+        "SELECT dst FROM edges WHERE src = ? AND rel = 'via_device' LIMIT 1",
+        (device_id,),
+    ).fetchone()
+    if row is None:
+        return ""
+    parent = _node(conn, row["dst"])
+    return row["dst"] if parent is not None else ""
+
+
+def _is_via_part(conn: sqlite3.Connection, child_id: str, parent_id: str) -> bool:
+    """True when a via_device record is a part of the parent, not separate hardware."""
+    child = _node(conn, child_id)
+    parent = _node(conn, parent_id)
+    if child is None or parent is None:
+        return False
+    child_hw = _hardware_identity(child.get("attrs") or {})
+    parent_hw = _hardware_identity(parent.get("attrs") or {})
+    if child_hw and parent_hw and child_hw & parent_hw:
+        return True
+    child_name = (child.get("name") or "").casefold()
+    parent_name = (parent.get("name") or "").casefold()
+    if parent_name and parent_name in child_name and child_name != parent_name:
+        if not child_hw or child_hw <= parent_hw:
+            return True
+    if child_hw:
+        return False
+    child_model = str((child.get("attrs") or {}).get("model") or "").strip().casefold()
+    parent_model = str((parent.get("attrs") or {}).get("model") or "").strip().casefold()
+    if not child_model or (parent_model and child_model == parent_model):
+        return True
+    return any(
+        token in child_name
+        for token in ("internal relay", "sound sensor", "light sensor")
+    )
+
+
+def _hardware_identity(attrs: dict) -> set[tuple[str, str]]:
+    return {key for key in hardware_keys(attrs) if key[0] != "identifier"}
+
+
+def _device_disabled(conn: sqlite3.Connection, node) -> bool:
+    full = _node(conn, node["node_id"])
+    return is_disabled_record(full)
+
+
+def _physical_disabled(conn: sqlite3.Connection, physical_id: str) -> bool:
+    members = []
+    for member_id in members_of(conn, physical_id):
+        member = _node(conn, member_id)
+        if member is not None:
+            members.append(member)
+    return bool(members) and all(is_disabled_record(member) for member in members)
 
 
 def _child_parent_id(conn: sqlite3.Connection, device_id: str) -> str:
@@ -1138,22 +1212,38 @@ def _child_parent_id(conn: sqlite3.Connection, device_id: str) -> str:
 
 
 def _child_ids(conn: sqlite3.Connection, device_id: str) -> list[str]:
+    return _related_ids(conn, device_id, "child_of")
+
+
+def _part_ids(conn: sqlite3.Connection, device_id: str) -> list[str]:
     found: list[str] = []
     seen = {device_id}
     queue = [device_id]
     while queue:
         current = queue.pop()
-        for row in conn.execute(
-            "SELECT src FROM edges WHERE dst = ? AND rel = 'child_of' ORDER BY src",
-            (current,),
-        ):
-            child_id = row["src"]
+        for child_id in _related_ids(conn, current, "child_of"):
             if child_id in seen:
                 continue
             seen.add(child_id)
             found.append(child_id)
             queue.append(child_id)
+        for via_id in _related_ids(conn, current, "via_device"):
+            if via_id in seen or not _is_via_part(conn, via_id, current):
+                continue
+            seen.add(via_id)
+            found.append(via_id)
+            queue.append(via_id)
     return found
+
+
+def _related_ids(conn: sqlite3.Connection, device_id: str, rel: str) -> list[str]:
+    return [
+        row["src"]
+        for row in conn.execute(
+            "SELECT src FROM edges WHERE dst = ? AND rel = ? ORDER BY src",
+            (device_id, rel),
+        )
+    ]
 
 
 def _entity_names(conn: sqlite3.Connection, device_id: str) -> list[str]:
