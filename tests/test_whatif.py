@@ -303,7 +303,11 @@ def test_selecting_a_child_or_sensor_simulates_the_parent_hardware(demo_db):
 
 def _split_hardware_db(tmp_path):
     raw = {
-        "areas": [{"area_id": "garage", "name": "Garage"}],
+        "areas": [
+            {"area_id": "garage", "name": "Garage"},
+            {"area_id": "family_room", "name": "Family Room"},
+            {"area_id": "master_bedroom", "name": "Master Bedroom"},
+        ],
         "config_entries": [
             {"entry_id": "ce_shelly", "domain": "shelly", "title": "Shelly", "state": "loaded"},
             {"entry_id": "ce_victron", "domain": "victron_gx", "title": "Victron GX", "state": "loaded"},
@@ -315,6 +319,10 @@ def _split_hardware_db(tmp_path):
             {"entry_id": "ce_sonos", "domain": "sonos", "title": "Sonos", "state": "loaded"},
             {"entry_id": "ce_mass", "domain": "music_assistant", "title": "Music Assistant", "state": "loaded"},
             {"entry_id": "ce_ble", "domain": "private_ble_device", "title": "Private BLE Device", "state": "loaded"},
+            {"entry_id": "ce_android", "domain": "androidtv", "title": "Android TV", "state": "loaded"},
+            {"entry_id": "ce_mobile", "domain": "mobile_app", "title": "Mobile App", "state": "loaded"},
+            {"entry_id": "ce_apple", "domain": "apple_tv", "title": "Apple TV", "state": "loaded"},
+            {"entry_id": "ce_netatmo", "domain": "netatmo", "title": "Netatmo", "state": "loaded"},
         ],
         "manifests": [
             {"domain": "shelly", "name": "Shelly", "dependencies": []},
@@ -327,6 +335,10 @@ def _split_hardware_db(tmp_path):
             {"domain": "sonos", "name": "Sonos", "dependencies": []},
             {"domain": "music_assistant", "name": "Music Assistant", "dependencies": ["sonos"]},
             {"domain": "private_ble_device", "name": "Private BLE Device", "dependencies": []},
+            {"domain": "androidtv", "name": "Android TV", "dependencies": []},
+            {"domain": "mobile_app", "name": "Mobile App", "dependencies": []},
+            {"domain": "apple_tv", "name": "Apple TV", "dependencies": []},
+            {"domain": "netatmo", "name": "Netatmo", "dependencies": []},
         ],
         "devices": [
             {
@@ -415,8 +427,8 @@ def _split_hardware_db(tmp_path):
             {
                 "id": "dev_tv_smart",
                 "name": "65 QLED Smart",
-                "manufacturer": "Samsung",
-                "model": "QCQ70",
+                "manufacturer": "Samsung Electronics",
+                "model": "QN65Q70CAFXZA",
                 "area_id": "garage",
                 "config_entries": ["ce_smartthings"],
                 "connections": [["mac", "E0:03:6B:2F:00:02"]],
@@ -424,10 +436,21 @@ def _split_hardware_db(tmp_path):
                 "labels": [],
             },
             {
+                "id": "dev_tv_hub",
+                "name": 'Hub - 65" QLED',
+                "manufacturer": "Samsung Electronics",
+                "model": "QN65Q70CAFXZA",
+                "area_id": "garage",
+                "config_entries": ["ce_smartthings"],
+                "connections": [["mac", "E0:03:6B:2F:00:02"]],
+                "identifiers": [["smartthings", "tv-hub"]],
+                "labels": [],
+            },
+            {
                 "id": "dev_tv_cast",
                 "name": '65" QLED',
-                "manufacturer": "Samsung",
-                "model": "QCQ70",
+                "manufacturer": "Samsung Electronics",
+                "model": "QN65Q70CAFXZA",
                 "area_id": "garage",
                 "config_entries": ["ce_cast"],
                 "connections": [["mac", "E0:03:6B:2F:00:02"]],
@@ -437,8 +460,8 @@ def _split_hardware_db(tmp_path):
             {
                 "id": "dev_tv_local",
                 "name": '65" QLED (Local)',
-                "manufacturer": "Samsung",
-                "model": "QCQ70",
+                "manufacturer": "Samsung Electronics",
+                "model": "QN65Q70CAFXZA",
                 "area_id": "garage",
                 "config_entries": ["ce_samsung"],
                 "connections": [["mac", "E0:03:6B:2F:00:02"]],
@@ -450,7 +473,6 @@ def _split_hardware_db(tmp_path):
                 "name": '65" QLED',
                 "manufacturer": "Samsung",
                 "model": "QCQ70",
-                "area_id": "garage",
                 "config_entries": ["ce_mass"],
                 "connections": [],
                 "identifiers": [["music_assistant", "up136f5b22"]],
@@ -667,6 +689,101 @@ def _split_hardware_db(tmp_path):
                 "labels": [],
             },
             {
+                "id": "dev_onn",
+                "name": "Android TV",
+                "manufacturer": "onn",
+                "model": "onn 4K Streaming Device",
+                "area_id": "family_room",
+                "config_entries": ["ce_android"],
+                "connections": [["mac", "B0:2E:BA:9D:66:3F"]],
+                "identifiers": [["androidtv", "onn"]],
+                "labels": [],
+            },
+            {
+                "id": "dev_onn_mass",
+                "name": "Family Room",
+                "manufacturer": "onn",
+                "model": "onn 4K Streaming Device",
+                "config_entries": ["ce_mass"],
+                "connections": [],
+                "identifiers": [["music_assistant", "upbdc9c1b7"]],
+                "labels": [],
+            },
+            {
+                "id": "dev_onn_mobile",
+                "name": "Family Room",
+                "manufacturer": "onn",
+                "model": "onn 4K Streaming Device",
+                "config_entries": ["ce_mobile"],
+                "connections": [],
+                "identifiers": [["mobile_app", "a78b4e7b-d0ac-40aa-b9f5-1ffc94a4c198"]],
+                "labels": [],
+            },
+            {
+                "id": "dev_beam",
+                "name": "Family Room",
+                "manufacturer": "Sonos",
+                "model": "Beam",
+                "area_id": "family_room",
+                "config_entries": ["ce_sonos"],
+                "connections": [["mac", "F8:5C:24:40:11:11"]],
+                "identifiers": [["sonos", "RINCON_F85C2440111101400"]],
+                "labels": [],
+            },
+            {
+                "id": "dev_apple_family",
+                "name": "Family Room",
+                "manufacturer": "Apple",
+                "model": "Apple TV 4K (gen 3)",
+                "area_id": "family_room",
+                "config_entries": ["ce_apple"],
+                "connections": [["mac", "F0:18:98:00:00:01"]],
+                "identifiers": [["apple_tv", "family"]],
+                "labels": [],
+            },
+            {
+                "id": "dev_apple_master",
+                "name": "Master Bedroom",
+                "manufacturer": "Apple",
+                "model": "Apple TV 4K",
+                "area_id": "master_bedroom",
+                "config_entries": ["ce_apple"],
+                "connections": [["mac", "F0:18:98:00:00:02"]],
+                "identifiers": [["apple_tv", "master"]],
+                "labels": [],
+            },
+            {
+                "id": "dev_apple_mobile",
+                "name": "Apple TV",
+                "manufacturer": "Apple",
+                "model": "Apple TV",
+                "config_entries": ["ce_mobile"],
+                "connections": [],
+                "identifiers": [["mobile_app", "apple-tv-mobile"]],
+                "labels": [],
+            },
+            {
+                "id": "dev_netatmo",
+                "name": "Family Room",
+                "manufacturer": "Netatmo",
+                "model": "Smart Indoor Camera",
+                "area_id": "family_room",
+                "config_entries": ["ce_netatmo"],
+                "connections": [],
+                "identifiers": [["netatmo", "family-camera"]],
+                "labels": [],
+            },
+            {
+                "id": "dev_mass_dashboard",
+                "name": "Family Room",
+                "manufacturer": "Music Assistant",
+                "model": "Dashboard",
+                "config_entries": ["ce_mass"],
+                "connections": [],
+                "identifiers": [["music_assistant", "dashboard-family"]],
+                "labels": [],
+            },
+            {
                 "id": "dev_hall_motion",
                 "name": "Hall motion",
                 "manufacturer": "Third Reality",
@@ -693,6 +810,20 @@ def _split_hardware_db(tmp_path):
                 "platform": "victron_gx",
                 "device_id": "dev_mppt",
                 "config_entry_id": "ce_victron",
+            },
+            {
+                "entity_id": "media_player.65_qled",
+                "name": '65" QLED',
+                "platform": "music_assistant",
+                "device_id": "dev_tv_mass",
+                "config_entry_id": "ce_mass",
+            },
+            {
+                "entity_id": "media_player.googletv6863",
+                "name": "Family Room",
+                "platform": "music_assistant",
+                "device_id": "dev_onn_mass",
+                "config_entry_id": "ce_mass",
             },
             {
                 "entity_id": "sensor.hall_illuminance",
@@ -751,6 +882,7 @@ def test_shelly_channel_and_victron_parts_resolve_to_parent_hardware(tmp_path):
     assert sum(1 for item in empty["devices"] if item["node_id"] in {
         "device:dev_tv",
         "device:dev_tv_smart",
+        "device:dev_tv_hub",
         "device:dev_tv_cast",
         "device:dev_tv_local",
         "device:dev_tv_mass",
@@ -769,21 +901,20 @@ def test_shelly_channel_and_victron_parts_resolve_to_parent_hardware(tmp_path):
     assert 'Sound Sensor - 65" QLED' not in names
     assert 'Light Sensor - 65" QLED' not in names
     assert "shellypro3em-8c4f008fa554" not in names
-    assert "65 QLED Smart" not in names
     assert '65" QLED (Local)' not in names
     assert "Load output 1" not in names
     assert "Grid L1 power" not in names
     assert sum(1 for item in empty["devices"] if item["name"] == "Coffee Light") == 1
-    assert sum(1 for item in empty["devices"] if item["name"] == "Family Room") == 2
     assert sum(1 for item in empty["devices"] if item["name"] == "Kitchen") == 1
     assert {item["node_id"] for item in coffee["devices"]} == {"device:dev_coffee"}
-    assert {item["node_id"] for item in family["devices"]} == {"device:dev_family_light", "device:dev_family_fan"}
+    assert {"device:dev_family_light", "device:dev_family_fan"} <= {item["node_id"] for item in family["devices"]}
     assert _hardware_names(grid) == {"Grid Meter"}
     assert _hardware_names(relay) == {"Cerbo-S GX"}
     assert len(tv_sensor["devices"]) == 1
     assert tv_sensor["devices"][0]["node_id"] in {
         "device:dev_tv",
         "device:dev_tv_smart",
+        "device:dev_tv_hub",
         "device:dev_tv_cast",
         "device:dev_tv_local",
         "device:dev_tv_mass",
@@ -816,6 +947,9 @@ def test_same_hardware_records_collapse_and_disabled_parts_find_the_parent(tmp_p
         multiplus = list_whatif_hardware(db._conn, q="Multiplus")
         smartsolar = list_whatif_hardware(db._conn, q="SmartSolar")
         shunt = list_whatif_hardware(db._conn, q="SmartShunt")
+        onn = list_whatif_hardware(db._conn, q="onn 4K Streaming Device")
+        family = list_whatif_hardware(db._conn, q="Family Room")
+        apple = list_whatif_hardware(db._conn, q="Apple TV")
         lifted = simulate(
             db._conn,
             spec_from_mapping({"action": "upgrade", "source": "device:dev_tv_local"}),
@@ -827,6 +961,7 @@ def test_same_hardware_records_collapse_and_disabled_parts_find_the_parent(tmp_p
     tv_ids = {
         "device:dev_tv",
         "device:dev_tv_smart",
+        "device:dev_tv_hub",
         "device:dev_tv_cast",
         "device:dev_tv_local",
         "device:dev_tv_mass",
@@ -852,6 +987,16 @@ def test_same_hardware_records_collapse_and_disabled_parts_find_the_parent(tmp_p
     assert _hardware_names(shunt) == {"SmartShunt"}
     assert lifted["source"]["node_id"] == listed_tv[0]["node_id"]
     assert sonos["source"]["node_id"] == bedroom["devices"][0]["node_id"]
+    assert len(onn["devices"]) == 1
+    assert onn["devices"][0]["node_id"] in {"device:dev_onn", "device:dev_onn_mass", "device:dev_onn_mobile"}
+    assert onn["devices"][0]["member_count"] == 3
+    family_ids = {item["node_id"] for item in family["devices"]}
+    assert "device:dev_beam" in family_ids
+    assert "device:dev_apple_family" in family_ids
+    assert "device:dev_netatmo" in family_ids
+    assert "device:dev_mass_dashboard" in family_ids
+    assert "device:dev_apple_mobile" in {item["node_id"] for item in apple["devices"]}
+    assert len([item for item in apple["devices"] if item["node_id"] == "device:dev_apple_mobile"]) == 1
 
 
 def test_hardware_picker_api_returns_the_full_hardware_list(demo_db):

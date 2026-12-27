@@ -1359,39 +1359,100 @@ def _names_compatible(left: str, right: str) -> bool:
     return len(shorter) >= 6 and shorter in longer
 
 
+def _manufacturer_key(value: str) -> str:
+    text = re.sub(r"[^a-z0-9]+", " ", (value or "").casefold()).strip()
+    text = " ".join(text.split())
+    for suffix in (" electronics", " inc", " llc", " ltd"):
+        if text.endswith(suffix):
+            text = text[: -len(suffix)].strip()
+    return text
+
+
+def _manufacturers_compatible(left: str, right: str, *, allow_missing: bool = False) -> bool:
+    first = _manufacturer_key(left)
+    second = _manufacturer_key(right)
+    if not first or not second:
+        return allow_missing
+    return first == second
+
+
+def _areas_compatible(left: str, right: str) -> bool:
+    if not left or not right:
+        return True
+    return left == right
+
+
+def _specific_model(value: str) -> bool:
+    text = (value or "").strip()
+    return len(text) >= 8 and any(char.isdigit() for char in text)
+
+
+def _models_allow_name_join(model: str, other_model: str, other: dict) -> bool:
+    if not model or not other_model or model.casefold() == other_model.casefold():
+        return True
+    return bool(_node_macs(other))
+
+
+def _cluster_has_enabled(nodes: dict, find, root: str) -> bool:
+    for node_id, node in nodes.items():
+        if node is None or find(node_id) != root:
+            continue
+        if not is_disabled_record(node):
+            return True
+    return False
+
+
 def _union_unidentified_records(conn, nodes: dict, find, union) -> None:
     """Join a record that has no MAC to the one hardware cluster it matches."""
     for node_id, node in nodes.items():
         if node is None or _node_macs(node) or _part_parent_id(conn, node_id):
             continue
         attrs = node.get("attrs") or {}
-        manufacturer = str(attrs.get("manufacturer") or "").strip().casefold()
-        model = str(attrs.get("model") or "").strip().casefold()
+        manufacturer = str(attrs.get("manufacturer") or "")
+        model = str(attrs.get("model") or "").strip()
         area = str(attrs.get("area_id") or "").strip()
-        if not manufacturer or not area:
-            continue
-        disabled = is_disabled_record(node)
-        candidates = set()
+        name_candidates = set()
+        model_candidates = set()
         for other_id, other in nodes.items():
             if other is None or other_id == node_id or find(other_id) == find(node_id):
                 continue
             if _part_parent_id(conn, other_id):
                 continue
             other_attrs = other.get("attrs") or {}
-            if str(other_attrs.get("manufacturer") or "").strip().casefold() != manufacturer:
+            other_manufacturer = str(other_attrs.get("manufacturer") or "")
+            other_area = str(other_attrs.get("area_id") or "").strip()
+            other_model = str(other_attrs.get("model") or "").strip()
+            if not _areas_compatible(area, other_area):
                 continue
-            if str(other_attrs.get("area_id") or "").strip() != area:
-                continue
-            if not _names_compatible(node.get("name") or "", other.get("name") or ""):
-                continue
-            other_model = str(other_attrs.get("model") or "").strip().casefold()
-            if not disabled and model and other_model and model != other_model:
-                continue
-            if not disabled and not model:
-                continue
-            candidates.add(find(other_id))
-        if len(candidates) == 1:
-            union(node_id, next(iter(candidates)))
+            if (
+                _manufacturers_compatible(manufacturer, other_manufacturer)
+                and _names_compatible(node.get("name") or "", other.get("name") or "")
+                and _models_allow_name_join(model, other_model, other)
+            ):
+                name_candidates.add(find(other_id))
+            if (
+                _specific_model(model)
+                and model.casefold() == other_model.casefold()
+                and _node_macs(other)
+                and _manufacturers_compatible(manufacturer, other_manufacturer, allow_missing=True)
+            ):
+                model_candidates.add(find(other_id))
+        enabled_names = {
+            candidate
+            for candidate in name_candidates
+            if _cluster_has_enabled(nodes, find, candidate)
+        }
+        if enabled_names:
+            name_candidates = enabled_names
+        cluster_has_mac = any(
+            _node_macs(other)
+            for other_id, other in nodes.items()
+            if other is not None and find(other_id) == find(node_id)
+        )
+        if len(name_candidates) == 1:
+            union(node_id, next(iter(name_candidates)))
+        elif not name_candidates and not cluster_has_mac and len(model_candidates) == 1:
+            union(node_id, next(iter(model_candidates)))
 
 
 def _dismissed_pairs(conn: sqlite3.Connection) -> set[frozenset[str]]:
