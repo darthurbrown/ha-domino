@@ -231,15 +231,20 @@ def _build_structure(raw, states, nodes, add_node, add_edge, warnings) -> None:
             if not isinstance(dep, str) or not dep:
                 continue
             dep_manifest = manifests.get(dep) or {}
-            add_node(
-                Node(
-                    node_id=f"integration:{dep}",
-                    kind="integration",
-                    name=format_integration_name(dep_manifest.get("name") or dep, dep),
-                    domain=dep,
-                    state_summary="dependency" if dep not in configured else nodes[f"integration:{dep}"].state_summary,
+            dep_node = f"integration:{dep}"
+            # A configured dependency that sorts later has not been added yet.
+            # Do not insert a placeholder: add_node keeps the first node, and a
+            # placeholder would drop that integration's manifest details.
+            if not (dep in configured and dep_node not in nodes):
+                add_node(
+                    Node(
+                        node_id=dep_node,
+                        kind="integration",
+                        name=format_integration_name(dep_manifest.get("name") or dep, dep),
+                        domain=dep,
+                        state_summary="dependency" if dep not in configured else nodes[dep_node].state_summary,
+                    )
                 )
-            )
             add_edge(Edge(f"integration:{domain}", f"integration:{dep}", "depends_on", "registry", "explicit"))
 
     # depends_on is structural for "this integration needs that one", but it is
