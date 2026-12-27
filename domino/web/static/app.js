@@ -1128,25 +1128,31 @@ function whatifPickerHtml(id, label) {
   </div>`;
 }
 
-function bindWhatifPicker(id, initialId, initialName) {
+function hardwareChoiceMeta(item) {
+  return [kindLabel(item.kind), item.integration, item.area, item.manufacturer_model].filter(Boolean).join(" · ");
+}
+
+function bindWhatifPicker(id, initialId, initialName, onChange) {
   const root = document.querySelector(`[data-whatif-picker="${id}"]`);
-  if (!root) return;
+  if (!root) return null;
   const search = root.querySelector(".whatif-search");
   const results = root.querySelector(".picker-results");
   const chosen = root.querySelector(".whatif-chosen");
   const hidden = root.querySelector(".whatif-id");
-  const showChosen = (nodeId, name) => {
+  const showChosen = (nodeId, name, notify = true) => {
     hidden.value = nodeId || "";
     if (!nodeId) {
       chosen.hidden = true;
       chosen.textContent = "";
+      if (notify && onChange) onChange("", "");
       return;
     }
     chosen.hidden = false;
     chosen.innerHTML = `<a href="${itemHref(nodeId)}">${esc(name || nodeId)}</a> <button type="button" class="tool whatif-clear">Clear</button>`;
     chosen.querySelector(".whatif-clear").addEventListener("click", () => showChosen("", ""));
+    if (notify && onChange) onChange(nodeId, name || nodeId);
   };
-  if (initialId) showChosen(initialId, initialName || initialId);
+  if (initialId) showChosen(initialId, initialName || initialId, false);
   let searchSeq = 0;
   const load = async () => {
     const q = search.value.trim();
@@ -1158,7 +1164,7 @@ function bindWhatifPicker(id, initialId, initialName) {
     results.innerHTML = rows.map((item) => `
       <li data-id="${esc(item.node_id)}" data-name="${esc(item.name)}">
         <strong>${esc(item.name)}</strong>
-        <span class="meta">${esc([kindLabel(item.kind), item.integration, item.area, item.manufacturer_model].filter(Boolean).join(" · "))}</span>
+        <span class="meta">${esc(hardwareChoiceMeta(item))}</span>
       </li>`).join("");
     results.querySelectorAll("li").forEach((row) => {
       row.addEventListener("click", () => {
@@ -1170,6 +1176,51 @@ function bindWhatifPicker(id, initialId, initialName) {
   };
   search.addEventListener("focus", () => { load().catch((error) => showError(error.message)); });
   search.addEventListener("input", () => { load().catch((error) => showError(error.message)); });
+  return { showChosen, getId: () => hidden.value };
+}
+
+function hideWhatifSuggestions() {
+  const block = document.querySelector("#whatif-suggestions");
+  if (!block) return;
+  block.hidden = true;
+  const list = block.querySelector(".whatif-suggest-list");
+  if (list) list.innerHTML = "";
+}
+
+async function loadWhatifSuggestions(sourceId, targetPicker) {
+  const block = document.querySelector("#whatif-suggestions");
+  const action = document.querySelector("#whatif-action");
+  if (!block) return;
+  if (!sourceId || (action && action.value === "add")) {
+    hideWhatifSuggestions();
+    return;
+  }
+  const mine = (loadWhatifSuggestions.seq = (loadWhatifSuggestions.seq || 0) + 1);
+  let data;
+  try {
+    data = await api(`api/whatif/suggestions?source=${encodeURIComponent(sourceId)}`);
+  } catch (error) {
+    hideWhatifSuggestions();
+    return;
+  }
+  if (mine !== loadWhatifSuggestions.seq) return;
+  const rows = data.devices || [];
+  if (!rows.length) {
+    hideWhatifSuggestions();
+    return;
+  }
+  const list = block.querySelector(".whatif-suggest-list");
+  list.innerHTML = rows.map((item) => `
+    <li data-id="${esc(item.node_id)}" data-name="${esc(item.name)}">
+      <strong>${esc(item.name)}</strong>
+      <span class="meta">${esc(hardwareChoiceMeta(item))}</span>
+    </li>`).join("");
+  list.querySelectorAll("li").forEach((row) => {
+    row.addEventListener("click", () => {
+      if (targetPicker) targetPicker.showChosen(row.dataset.id, row.dataset.name);
+    });
+  });
+  block.hidden = false;
 }
 
 function remapTable(rows, empty) {
@@ -1275,7 +1326,17 @@ async function renderWhatIf(params) {
         <input type="hidden" id="whatif-action" value="${esc(action)}">
         <div class="whatif-grid">
           ${whatifPickerHtml("whatif-source", action === "add" ? "Similar hardware (optional)" : "Current hardware")}
-          <div id="whatif-target-wrap"${action === "add" ? " hidden" : ""}>${whatifPickerHtml("whatif-target", "Replacement hardware (optional)")}</div>
+          <div id="whatif-target-wrap"${action === "add" ? " hidden" : ""}>
+            <div id="whatif-suggestions" class="whatif-suggestions" hidden>
+              <div class="whatif-suggest-head">
+                <strong>Suggested replacements</strong>
+                <span class="meta">Same type · No references found</span>
+              </div>
+              <ul class="picker-results whatif-suggest-list"></ul>
+              <p class="meta">Pick a suggestion, or search all hardware below.</p>
+            </div>
+            ${whatifPickerHtml("whatif-target", "Replacement hardware (optional)")}
+          </div>
           <label class="field whatif-add-only"${action === "add" ? "" : " hidden"}><span>New device name</span><input id="whatif-name" type="text" value="${esc(name)}" placeholder="Kitchen lamp"></label>
           <label class="field whatif-add-only"${action === "add" ? "" : " hidden"}><span>Area</span><select id="whatif-area">${areaOptions}</select></label>
         </div>
@@ -1290,8 +1351,13 @@ async function renderWhatIf(params) {
     </article>
     <div id="whatif-result"></div>
   `, "whatif");
-  bindWhatifPicker("whatif-source", source, sourceName);
-  bindWhatifPicker("whatif-target", target, targetName);
+  const targetPicker = bindWhatifPicker("whatif-target", target, targetName);
+  const sourcePicker = bindWhatifPicker("whatif-source", source, sourceName, (nodeId) => {
+    loadWhatifSuggestions(nodeId, targetPicker).catch((error) => showError(error.message));
+  });
+  if (action !== "add" && source) {
+    loadWhatifSuggestions(sourcePicker ? sourcePicker.getId() : source, targetPicker).catch((error) => showError(error.message));
+  }
   document.querySelectorAll(".whatif-actions [data-action]").forEach((button) => {
     button.addEventListener("click", () => {
       document.querySelector("#whatif-action").value = button.dataset.action;
@@ -1309,6 +1375,9 @@ async function renderWhatIf(params) {
       const keep = document.querySelector("#whatif-keep");
       if (button.dataset.action === "upgrade") keep.checked = true;
       if (button.dataset.action !== "upgrade") keep.checked = false;
+      const sourceId = sourcePicker ? sourcePicker.getId() : "";
+      if (adding) hideWhatifSuggestions();
+      else loadWhatifSuggestions(sourceId, targetPicker).catch((error) => showError(error.message));
     });
   });
   document.querySelector("#whatif-form").addEventListener("submit", (event) => {

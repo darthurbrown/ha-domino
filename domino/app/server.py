@@ -53,7 +53,13 @@ from .queries import (
     search,
 )
 from .reports import impact_report, inventory_report, loop_report, loops_report, whatif_report
-from .whatif import WhatIfError, list_whatif_hardware, simulate, spec_from_mapping
+from .whatif import (
+    WhatIfError,
+    list_suggested_replacements,
+    list_whatif_hardware,
+    simulate,
+    spec_from_mapping,
+)
 
 log = logging.getLogger("domino")
 
@@ -204,6 +210,22 @@ def create_app(
     @app.get("/api/whatif/hardware")
     def whatif_hardware_route(q: str = ""):
         return _present(_read(db, lambda conn: list_whatif_hardware(conn, q=q)), _privacy(db))
+
+    @app.get("/api/whatif/suggestions")
+    def whatif_suggestions_route(source: str = ""):
+        privacy = _privacy(db)
+        try:
+            result = _read(
+                db,
+                lambda conn: list_suggested_replacements(
+                    conn, resolve_node_id(conn, source) if privacy and source else source
+                ),
+            )
+        except WhatIfError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+        if result is None:
+            return JSONResponse({"error": "Not found"}, status_code=404)
+        return _present(result, privacy)
 
     @app.get("/api/whatif")
     def whatif_route(
