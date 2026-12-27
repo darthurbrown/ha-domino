@@ -53,7 +53,7 @@ from .queries import (
     search,
 )
 from .reports import impact_report, inventory_report, loop_report, loops_report, whatif_report
-from .whatif import WhatIfError, simulate, spec_from_mapping
+from .whatif import WhatIfError, list_whatif_hardware, simulate, spec_from_mapping
 
 log = logging.getLogger("domino")
 
@@ -200,6 +200,10 @@ def create_app(
             return JSONResponse({"error": "Not found"}, status_code=404)
         result["root"]["ha_path"] = ha_path(result["root"]["kind"], result["root"]["domain"], result["root"]["attrs"])
         return _present(result, privacy)
+
+    @app.get("/api/whatif/hardware")
+    def whatif_hardware_route(q: str = ""):
+        return _present(_read(db, lambda conn: list_whatif_hardware(conn, q=q)), _privacy(db))
 
     @app.get("/api/whatif")
     def whatif_route(

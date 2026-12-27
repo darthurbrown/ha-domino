@@ -2,9 +2,11 @@
 
 from fastapi.testclient import TestClient
 
+from app.db import Database
+from app.graph import build_graph
 from app.physical import physical_id_for
 from app.server import create_app
-from app.whatif import simulate, spec_from_mapping
+from app.whatif import list_whatif_hardware, simulate, spec_from_mapping
 from fixtures.cedar_house import current_raw
 
 
@@ -232,3 +234,226 @@ def test_whatif_api_and_print_page(demo_db):
     )
     assert posted.status_code == 200
     assert posted.json()["entities"]["target"][0]["entity_id"] == "light.hall_lamp"
+
+
+def _hardware_names(payload):
+    return {item["name"] for item in payload["devices"]}
+
+
+def _hardware_ids(payload):
+    return {item["node_id"] for item in payload["devices"]}
+
+
+def test_hardware_picker_lists_parent_hardware_not_parts(demo_db):
+    with demo_db._lock:
+        empty = list_whatif_hardware(demo_db._conn)
+        pv = list_whatif_hardware(demo_db._conn, q="PV channel")
+        temperature = list_whatif_hardware(demo_db._conn, q="Office temperature")
+        television = list_whatif_hardware(demo_db._conn, q="Television")
+        kitchen = list_whatif_hardware(demo_db._conn, q="Kitchen main light")
+        physical_id = physical_id_for(demo_db._conn, "device:dev_tv_local")
+    names = _hardware_names(empty)
+    ids = _hardware_ids(empty)
+    assert empty["total"] == len(empty["devices"])
+    assert empty["total"] > 20
+    assert "Kitchen main light" in names
+    assert "Hall motion" in names
+    assert "Office climate" in names
+    assert "SunForge inverter" in names
+    assert "Hue Bridge" in names
+    assert "Living room TV" in names
+    assert physical_id in ids
+    assert "PV channel 1" not in names
+    assert "Office temperature" not in names
+    assert "Battery" not in names
+    assert "Living Room Television" not in names
+    assert "device:dev_tv_local" not in ids
+    assert "device:dev_tv_homekit" not in ids
+    assert "device:dev_sunforge_pv" not in ids
+    assert "HASS Bridge: Demo" not in names
+    assert "Home Assistant Core" not in names
+    assert all(item["kind"] in {"device", "physical_device"} for item in empty["devices"])
+    assert _hardware_names(pv) == {"SunForge inverter"}
+    assert _hardware_names(temperature) == {"Office climate"}
+    assert _hardware_names(television) == {"Living room TV"}
+    assert "Kitchen main light" in _hardware_names(kitchen)
+
+
+def test_selecting_a_child_or_sensor_simulates_the_parent_hardware(demo_db):
+    with demo_db._lock:
+        from_child = simulate(
+            demo_db._conn,
+            spec_from_mapping({"action": "upgrade", "source": "device:dev_sunforge_pv"}),
+        )
+        from_sensor = simulate(
+            demo_db._conn,
+            spec_from_mapping({"action": "swap", "source": "entity:sensor.office_temperature"}),
+        )
+    assert from_child["source"]["node_id"] == "device:dev_sunforge"
+    assert from_child["requested"]["node_id"] == "device:dev_sunforge_pv"
+    child_entities = {item["node_id"] for item in from_child["entities"]["source"]}
+    assert "entity:sensor.pv_channel_1_power" in child_entities
+    assert "entity:sensor.solar_power" in child_entities
+    assert from_sensor["source"]["node_id"] == "device:dev_climate_office"
+
+
+def _split_hardware_db(tmp_path):
+    raw = {
+        "areas": [{"area_id": "garage", "name": "Garage"}],
+        "config_entries": [
+            {"entry_id": "ce_shelly", "domain": "shelly", "title": "Shelly", "state": "loaded"},
+            {"entry_id": "ce_victron", "domain": "victron_gx", "title": "Victron GX", "state": "loaded"},
+            {"entry_id": "ce_zha", "domain": "zha", "title": "ZHA", "state": "loaded"},
+        ],
+        "manifests": [
+            {"domain": "shelly", "name": "Shelly", "dependencies": []},
+            {"domain": "victron_gx", "name": "Victron GX", "dependencies": []},
+            {"domain": "zha", "name": "ZHA", "dependencies": []},
+        ],
+        "devices": [
+            {
+                "id": "dev_3em",
+                "name": "Shelly Pro 3EM",
+                "manufacturer": "Shelly",
+                "model": "Pro 3EM",
+                "area_id": "garage",
+                "config_entries": ["ce_shelly"],
+                "connections": [],
+                "identifiers": [["shelly", "3em"]],
+                "labels": [],
+            },
+            {
+                "id": "dev_grid_l1",
+                "name": "Grid L1",
+                "manufacturer": "Shelly",
+                "model": "Pro 3EM",
+                "area_id": "garage",
+                "parent_device_id": "dev_3em",
+                "config_entries": ["ce_shelly"],
+                "connections": [],
+                "identifiers": [["shelly", "3em-l1"]],
+                "labels": [],
+            },
+            {
+                "id": "dev_cerbo",
+                "name": "Cerbo GX",
+                "manufacturer": "Victron",
+                "model": "Cerbo GX",
+                "area_id": "garage",
+                "config_entries": ["ce_victron"],
+                "connections": [],
+                "identifiers": [["victron_gx", "system_0"]],
+                "labels": [],
+            },
+            {
+                "id": "dev_mppt",
+                "name": "SmartSolar MPPT",
+                "manufacturer": "Victron",
+                "model": "SmartSolar MPPT 150/35",
+                "area_id": "garage",
+                "via_device_id": "dev_cerbo",
+                "config_entries": ["ce_victron"],
+                "connections": [],
+                "identifiers": [["victron_gx", "solarcharger_0"]],
+                "labels": [],
+            },
+            {
+                "id": "dev_mppt_out",
+                "name": "Load output 1",
+                "manufacturer": "Victron",
+                "model": "SmartSolar MPPT 150/35",
+                "area_id": "garage",
+                "parent_device_id": "dev_mppt",
+                "config_entries": ["ce_victron"],
+                "connections": [],
+                "identifiers": [["victron_gx", "solarcharger_0-out"]],
+                "labels": [],
+            },
+            {
+                "id": "dev_hall_motion",
+                "name": "Hall motion",
+                "manufacturer": "Third Reality",
+                "model": "3RMS16BZ",
+                "area_id": "garage",
+                "config_entries": ["ce_zha"],
+                "connections": [],
+                "identifiers": [["zha", "motion"]],
+                "labels": [],
+            },
+        ],
+        "entities": [
+            {
+                "entity_id": "sensor.grid_l1_power",
+                "name": "Grid L1 power",
+                "platform": "shelly",
+                "device_id": "dev_grid_l1",
+                "config_entry_id": "ce_shelly",
+                "device_class": "power",
+            },
+            {
+                "entity_id": "sensor.mppt_yield_today",
+                "name": "Yield today",
+                "platform": "victron_gx",
+                "device_id": "dev_mppt",
+                "config_entry_id": "ce_victron",
+            },
+            {
+                "entity_id": "sensor.hall_illuminance",
+                "name": "Hall illuminance",
+                "platform": "zha",
+                "device_id": "dev_hall_motion",
+                "config_entry_id": "ce_zha",
+                "device_class": "illuminance",
+            },
+        ],
+        "states": [
+            {"entity_id": "sensor.grid_l1_power", "state": "120", "attributes": {"friendly_name": "Grid L1 power"}},
+            {"entity_id": "sensor.mppt_yield_today", "state": "4.2", "attributes": {"friendly_name": "Yield today"}},
+            {"entity_id": "sensor.hall_illuminance", "state": "12", "attributes": {"friendly_name": "Hall illuminance"}},
+        ],
+    }
+    db = Database(tmp_path / "split.db")
+    db.migrate()
+    nodes, edges, warnings = build_graph(raw)
+    db.apply_snapshot(nodes, edges, ha_version="test", duration_ms=0, warnings=warnings, record_changes=False)
+    return db
+
+
+def test_shelly_channel_and_victron_parts_resolve_to_parent_hardware(tmp_path):
+    db = _split_hardware_db(tmp_path)
+    with db._lock:
+        empty = list_whatif_hardware(db._conn)
+        grid = list_whatif_hardware(db._conn, q="Grid L1")
+        yield_today = list_whatif_hardware(db._conn, q="Yield today")
+        illuminance = list_whatif_hardware(db._conn, q="Hall illuminance")
+        output = list_whatif_hardware(db._conn, q="Load output")
+        lifted = simulate(
+            db._conn,
+            spec_from_mapping({"action": "upgrade", "source": "device:dev_grid_l1"}),
+        )
+    names = _hardware_names(empty)
+    assert names == {"Cerbo GX", "Hall motion", "Shelly Pro 3EM", "SmartSolar MPPT"}
+    assert "Grid L1" not in names
+    assert "Load output 1" not in names
+    assert "Grid L1 power" not in names
+    assert _hardware_names(grid) == {"Shelly Pro 3EM"}
+    assert _hardware_names(yield_today) == {"SmartSolar MPPT"}
+    assert _hardware_names(illuminance) == {"Hall motion"}
+    assert _hardware_names(output) == {"SmartSolar MPPT"}
+    assert lifted["source"]["node_id"] == "device:dev_3em"
+    assert "entity:sensor.grid_l1_power" in {item["node_id"] for item in lifted["entities"]["source"]}
+
+
+def test_hardware_picker_api_returns_the_full_hardware_list(demo_db):
+    client = TestClient(_app(demo_db))
+    empty = client.get("/api/whatif/hardware")
+    assert empty.status_code == 200
+    body = empty.json()
+    assert body["total"] == len(body["devices"])
+    names = {item["name"] for item in body["devices"]}
+    assert "Kitchen main light" in names
+    assert "SunForge inverter" in names
+    assert "PV channel 1" not in names
+    assert "Battery" not in names
+    search = client.get("/api/whatif/hardware", params={"q": "PV channel 1"})
+    assert {item["name"] for item in search.json()["devices"]} == {"SunForge inverter"}

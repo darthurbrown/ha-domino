@@ -5,6 +5,7 @@
 - What-if simulator. Add, swap, or upgrade a device or entity and see the affected automations, scripts, scenes, dashboards, and other references, plus the remaps those changes would need. The simulation is read-only.
 - Replacement and upgrade steps can be included. They list the Home Assistant work, what still points at the old entities, and what to remap. Grouped hardware is treated as one physical device.
 - A refresh no longer fails when a configured integration depends on another configured integration whose domain sorts later. The dependency edge is kept, and the later integration still gets its full manifest details.
+- What-if swap and upgrade pickers list physical hardware only. Grouped records appear once, child channels such as Grid L1 resolve to the parent device, and the list is not cut off at the first search page.
 
 ## 1.1.3 - 2026-12-19
 

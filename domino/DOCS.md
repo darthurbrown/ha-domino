@@ -32,7 +32,7 @@ A physical device is one piece of hardware. Home Assistant sometimes stores that
 
 ## What-if
 
-**What-if** simulates adding, swapping, or upgrading a device or its entities. It shows the entity mapping, the automations, scripts, scenes, dashboards and other references that would be affected, and what would need remapping. Include Home Assistant replacement steps to get a checklist for the physical device, including grouped HA records, what still points at the old entities, and what to remap. The simulation does not change Home Assistant.
+**What-if** simulates adding, swapping, or upgrading a device or its entities. It shows the entity mapping, the automations, scripts, scenes, dashboards and other references that would be affected, and what would need remapping. Swap and upgrade choose physical hardware only. A grouped physical device is listed once. A channel, sensor, or child record such as Grid L1 resolves to the parent hardware. Include Home Assistant replacement steps to get a checklist for the physical device, including grouped HA records, what still points at the old entities, and what to remap. The simulation does not change Home Assistant.
 
 ## Print / Save as PDF
 
