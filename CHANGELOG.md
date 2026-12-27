@@ -6,6 +6,7 @@
 - Replacement and upgrade steps can be included. They list the Home Assistant work, what still points at the old entities, and what to remap. Grouped hardware is treated as one physical device.
 - A refresh no longer fails when a configured integration depends on another configured integration whose domain sorts later. The dependency edge is kept, and the later integration still gets its full manifest details.
 - What-if swap and upgrade pickers list physical hardware only. Grouped records appear once, child channels such as Grid L1 resolve to the parent device, and the list is not cut off at the first search page. Via-device parts such as GX relays, TV sensors, and a second record of the same meter fold into the parent. Records that share a MAC, serial, identifier value, or other hardware identity are listed once even before they are grouped. A shared Victron system prefix is not treated as the same device. A Music Assistant record with no area can still fold into the matching hardware when that match is unique. Disabled duplicates are left out, and searching a disabled part name still finds the parent hardware. Same names stay separate when they are different devices.
+- What-if swap and upgrade suggest replacement hardware of the same type with no references found. The current hardware is left out, the replacement search stays available, and the simulation remains read-only.
 
 ## 1.1.3 - 2026-12-19
 

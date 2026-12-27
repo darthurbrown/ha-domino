@@ -4,9 +4,9 @@ from fastapi.testclient import TestClient
 
 from app.db import Database
 from app.graph import build_graph
-from app.physical import physical_id_for
+from app.physical import link_devices, physical_id_for
 from app.server import create_app
-from app.whatif import list_whatif_hardware, simulate, spec_from_mapping
+from app.whatif import list_suggested_replacements, list_whatif_hardware, simulate, spec_from_mapping
 from fixtures.cedar_house import current_raw
 
 
@@ -1012,3 +1012,252 @@ def test_hardware_picker_api_returns_the_full_hardware_list(demo_db):
     assert "Battery" not in names
     search = client.get("/api/whatif/hardware", params={"q": "PV channel 1"})
     assert {item["name"] for item in search.json()["devices"]} == {"SunForge inverter"}
+
+
+def test_cedar_house_suggests_same_type_hardware_with_no_references(demo_db):
+    with demo_db._lock:
+        fridge = list_suggested_replacements(demo_db._conn, "device:dev_shelly_fridge")
+        kitchen = list_suggested_replacements(demo_db._conn, "device:dev_hue_kitchen")
+        before_nodes = demo_db._conn.execute("SELECT COUNT(*) AS n FROM nodes").fetchone()["n"]
+        list_suggested_replacements(demo_db._conn, "device:dev_shelly_fridge")
+        after_nodes = demo_db._conn.execute("SELECT COUNT(*) AS n FROM nodes").fetchone()["n"]
+    names = {item["name"] for item in fridge["devices"]}
+    assert fridge["note"] == "Same type · No references found"
+    assert fridge["main_type"] == "switch"
+    assert fridge["read_only"] is True
+    assert names == {"Shelf charger"}
+    assert "Garage fridge plug" not in names
+    assert "Office lamp plug" not in names
+    assert "Kitchen main light" not in names
+    assert "Retired plug" not in names
+    assert "Home Assistant Core" not in names
+    assert kitchen["main_type"] == "light"
+    assert kitchen["devices"] == []
+    assert before_nodes == after_nodes
+    shelf = fridge["devices"][0]
+    assert shelf["kind"] == "device"
+    assert shelf["integration"]
+    assert "manufacturer_model" in shelf
+
+
+def test_suggestions_api_and_form_copy(demo_db):
+    client = TestClient(_app(demo_db))
+    missing = client.get("/api/whatif/suggestions")
+    assert missing.status_code == 400
+    unknown = client.get("/api/whatif/suggestions", params={"source": "device:missing"})
+    assert unknown.status_code == 404
+    found = client.get("/api/whatif/suggestions", params={"source": "device:dev_shelly_fridge"})
+    assert found.status_code == 200
+    body = found.json()
+    assert body["note"] == "Same type · No references found"
+    assert {item["name"] for item in body["devices"]} == {"Shelf charger"}
+    page = client.get("/")
+    assert page.status_code == 200
+    script = client.get("/static/app.js")
+    assert script.status_code == 200
+    assert "Suggested replacements" in script.text
+    assert "Same type · No references found" in script.text
+    assert "Pick a suggestion, or search all hardware below." in script.text
+    assert "Same type, not used anywhere yet" not in script.text
+    assert "not used anywhere yet" not in script.text
+
+
+def _entity(entity_id, name, platform, *, device_id, config_entry_id, device_class=None, entity_category=None, disabled_by=None):
+    return {
+        "entity_id": entity_id,
+        "unique_id": entity_id.replace(".", "_"),
+        "platform": platform,
+        "device_id": device_id,
+        "area_id": None,
+        "disabled_by": disabled_by,
+        "hidden_by": None,
+        "entity_category": entity_category,
+        "name": name,
+        "original_name": name,
+        "icon": None,
+        "labels": [],
+        "config_entry_id": config_entry_id,
+        "device_class": device_class,
+        "options": {},
+    }
+
+
+def _device(device_id, name, *, manufacturer, model, area_id, config_entry, serial, disabled_by=None, entry_type=None):
+    return {
+        "id": device_id,
+        "name": name,
+        "manufacturer": manufacturer,
+        "model": model,
+        "area_id": area_id,
+        "config_entries": [config_entry],
+        "connections": [],
+        "identifiers": [[config_entry.removeprefix("ce_"), serial]],
+        "serial_number": serial,
+        "disabled_by": disabled_by,
+        "labels": [],
+        "entry_type": entry_type,
+    }
+
+
+def _replacement_house_db(tmp_path):
+    raw = {
+        "areas": [
+            {"area_id": "hall", "name": "Hallway"},
+            {"area_id": "bedroom", "name": "Master Bedroom"},
+            {"area_id": "kitchen", "name": "Kitchen"},
+            {"area_id": "office", "name": "Office"},
+            {"area_id": "pantry", "name": "Pantry"},
+        ],
+        "config_entries": [
+            {"entry_id": "ce_tplink", "domain": "tplink", "title": "TP-Link Smart Home", "state": "loaded"},
+            {"entry_id": "ce_hue", "domain": "hue", "title": "Hue", "state": "loaded"},
+            {"entry_id": "ce_core", "domain": "homeassistant", "title": "Home Assistant Core", "state": "loaded"},
+        ],
+        "manifests": [
+            {"domain": "tplink", "name": "TP-Link Smart Home", "dependencies": []},
+            {"domain": "hue", "name": "Hue", "dependencies": []},
+            {"domain": "homeassistant", "name": "Home Assistant", "dependencies": []},
+        ],
+        "devices": [
+            _device("dev_hall", "Entry Hallway Light", manufacturer="TP-Link", model="S515", area_id="hall", config_entry="ce_tplink", serial="S515-HALL"),
+            _device("dev_fan", "Bedroom Fan Power Switch", manufacturer="TP-Link", model="S515", area_id="bedroom", config_entry="ce_tplink", serial="S515-FAN"),
+            _device("dev_fan_homekit", "Bedroom Fan Power Switch HomeKit", manufacturer="TP-Link", model="S515", area_id="bedroom", config_entry="ce_tplink", serial="S515-FAN"),
+            _device("dev_kitchen", "Kitchen ceiling", manufacturer="Signify", model="LCA001", area_id="kitchen", config_entry="ce_hue", serial="HUE-KIT"),
+            _device("dev_office", "Office relay", manufacturer="TP-Link", model="S515", area_id="office", config_entry="ce_tplink", serial="S515-OFF"),
+            _device("dev_pantry", "Pantry plug", manufacturer="TP-Link", model="HS103", area_id="pantry", config_entry="ce_tplink", serial="HS103-PAN"),
+            _device("dev_chain", "Chain plug", manufacturer="TP-Link", model="HS103", area_id="pantry", config_entry="ce_tplink", serial="HS103-CHN"),
+            _device("dev_disabled", "Disabled spare switch", manufacturer="TP-Link", model="S515", area_id="office", config_entry="ce_tplink", serial="S515-DIS", disabled_by="user"),
+            _device("dev_core", "Home Assistant Core", manufacturer="Home Assistant", model="Home Assistant Core", area_id=None, config_entry="ce_core", serial="CORE", entry_type="service"),
+        ],
+        "entities": [
+            _entity("switch.entry_hallway_light", "Entry Hallway Light", "tplink", device_id="dev_hall", config_entry_id="ce_tplink"),
+            _entity("switch.entry_hallway_light_led", "Entry Hallway Light LED", "tplink", device_id="dev_hall", config_entry_id="ce_tplink", entity_category="config"),
+            _entity("switch.entry_hallway_auto_off", "Auto-off", "tplink", device_id="dev_hall", config_entry_id="ce_tplink"),
+            _entity("switch.bedroom_fan_power", "Bedroom Fan Power Switch", "tplink", device_id="dev_fan", config_entry_id="ce_tplink"),
+            _entity("switch.bedroom_fan_power_homekit", "Bedroom Fan Power Switch", "homekit", device_id="dev_fan_homekit", config_entry_id="ce_tplink"),
+            _entity("light.kitchen_ceiling", "Kitchen ceiling", "hue", device_id="dev_kitchen", config_entry_id="ce_hue"),
+            _entity("switch.kitchen_ceiling_led", "LED", "hue", device_id="dev_kitchen", config_entry_id="ce_hue"),
+            _entity("switch.office_relay", "Office relay", "tplink", device_id="dev_office", config_entry_id="ce_tplink"),
+            _entity("switch.pantry_plug", "Pantry plug", "tplink", device_id="dev_pantry", config_entry_id="ce_tplink"),
+            _entity("switch.chain_plug", "Chain plug", "tplink", device_id="dev_chain", config_entry_id="ce_tplink"),
+            _entity("switch.disabled_spare", "Disabled spare switch", "tplink", device_id="dev_disabled", config_entry_id="ce_tplink"),
+            {
+                "entity_id": "automation.office_relay_off",
+                "unique_id": "auto_office_relay",
+                "platform": "automation",
+                "device_id": None,
+                "name": "Office relay off",
+                "original_name": "Office relay off",
+                "config_entry_id": None,
+                "labels": [],
+                "options": {},
+            },
+            {
+                "entity_id": "group.chain_plugs",
+                "unique_id": "group_chain_plugs",
+                "platform": "group",
+                "device_id": None,
+                "name": "Chain plugs",
+                "original_name": "Chain plugs",
+                "config_entry_id": None,
+                "labels": [],
+                "options": {},
+            },
+            {
+                "entity_id": "automation.chain_plugs_off",
+                "unique_id": "auto_chain_plugs",
+                "platform": "automation",
+                "device_id": None,
+                "name": "Chain plugs off",
+                "original_name": "Chain plugs off",
+                "config_entry_id": None,
+                "labels": [],
+                "options": {},
+            },
+        ],
+        "states": [
+            {"entity_id": "switch.entry_hallway_light", "state": "on", "attributes": {"friendly_name": "Entry Hallway Light"}},
+            {"entity_id": "switch.bedroom_fan_power", "state": "on", "attributes": {"friendly_name": "Bedroom Fan Power Switch"}},
+            {"entity_id": "light.kitchen_ceiling", "state": "on", "attributes": {"friendly_name": "Kitchen ceiling"}},
+            {"entity_id": "switch.office_relay", "state": "off", "attributes": {"friendly_name": "Office relay"}},
+            {"entity_id": "switch.pantry_plug", "state": "on", "attributes": {"friendly_name": "Pantry plug"}},
+            {"entity_id": "switch.chain_plug", "state": "on", "attributes": {"friendly_name": "Chain plug"}},
+            {"entity_id": "group.chain_plugs", "state": "on", "attributes": {"friendly_name": "Chain plugs", "entity_id": ["switch.chain_plug"]}},
+            {"entity_id": "automation.office_relay_off", "state": "on", "attributes": {"friendly_name": "Office relay off", "id": "auto_office_relay"}},
+            {"entity_id": "automation.chain_plugs_off", "state": "on", "attributes": {"friendly_name": "Chain plugs off", "id": "auto_chain_plugs"}},
+        ],
+        "automation_index": [
+            {
+                "entity_id": "automation.office_relay_off",
+                "config_id": "auto_office_relay",
+                "config": {
+                    "id": "auto_office_relay",
+                    "alias": "Office relay off",
+                    "triggers": [{"trigger": "time", "at": "22:00:00"}],
+                    "actions": [{"action": "switch.turn_off", "target": {"entity_id": "switch.office_relay"}}],
+                },
+            },
+            {
+                "entity_id": "automation.chain_plugs_off",
+                "config_id": "auto_chain_plugs",
+                "config": {
+                    "id": "auto_chain_plugs",
+                    "alias": "Chain plugs off",
+                    "triggers": [{"trigger": "time", "at": "23:00:00"}],
+                    "actions": [{"action": "switch.turn_off", "target": {"entity_id": "group.chain_plugs"}}],
+                },
+            },
+        ],
+        "dashboards": [{"url_path": "wall", "title": "Wall"}],
+        "dashboard_configs": {
+            "wall": {
+                "views": [
+                    {
+                        "title": "Pantry",
+                        "path": "pantry",
+                        "cards": [{"type": "entities", "entities": ["switch.pantry_plug"]}],
+                    }
+                ]
+            }
+        },
+        "helpers": {
+            "group": [{"id": "chain_plugs", "name": "Chain plugs", "entities": ["switch.chain_plug"]}],
+        },
+    }
+    db = Database(tmp_path / "replacements.db")
+    db.migrate()
+    nodes, edges, warnings = build_graph(raw)
+    db.apply_snapshot(nodes, edges, ha_version="test", duration_ms=0, warnings=warnings, record_changes=False)
+    with db._lock:
+        link_devices(
+            db._conn,
+            ["device:dev_fan", "device:dev_fan_homekit"],
+            name="Bedroom Fan Power Switch",
+        )
+        db._conn.commit()
+    return db
+
+
+def test_suggested_replacements_follow_main_control_and_impact(tmp_path):
+    db = _replacement_house_db(tmp_path)
+    with db._lock:
+        hall = list_suggested_replacements(db._conn, "device:dev_hall")
+        kitchen = list_suggested_replacements(db._conn, "device:dev_kitchen")
+        physical_id = physical_id_for(db._conn, "device:dev_fan")
+        from_member = list_suggested_replacements(db._conn, "device:dev_fan_homekit")
+    names = [item["name"] for item in hall["devices"]]
+    assert hall["main_type"] == "switch"
+    assert names == ["Bedroom Fan Power Switch"]
+    assert hall["devices"][0]["node_id"] == physical_id
+    assert hall["devices"][0]["kind"] == "physical_device"
+    assert "Entry Hallway Light" not in names
+    assert "Kitchen ceiling" not in names
+    assert "Office relay" not in names
+    assert "Pantry plug" not in names
+    assert "Chain plug" not in names
+    assert "Disabled spare switch" not in names
+    assert "Home Assistant Core" not in names
+    assert kitchen["main_type"] == "light"
+    assert kitchen["devices"] == []
+    assert from_member["source"]["node_id"] == physical_id
+    assert {item["name"] for item in from_member["devices"]} == {"Entry Hallway Light"}

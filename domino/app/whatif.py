@@ -53,6 +53,33 @@ _SLUG = re.compile(r"[^a-z0-9]+")
 _TRUE = frozenset({"1", "true", "yes", "on"})
 _IDENTITY_REASONS = frozenset({"mac", "serial", "zigbee", "bluetooth"})
 _HEX = re.compile(r"[^0-9A-F]")
+_SUGGESTION_NOTE = "Same type · No references found"
+_CONTROL_RANK = {
+    "climate": 10,
+    "cover": 11,
+    "lock": 12,
+    "vacuum": 13,
+    "media_player": 14,
+    "fan": 15,
+    "humidifier": 16,
+    "water_heater": 17,
+    "valve": 18,
+    "lawn_mower": 19,
+    "siren": 20,
+    "light": 30,
+    "switch": 40,
+    "remote": 50,
+    "button": 51,
+    "binary_sensor": 60,
+    "sensor": 70,
+    "device_tracker": 80,
+    "camera": 81,
+    "weather": 82,
+}
+_CONFIG_SWITCH_RE = re.compile(
+    r"(?:^|[^a-z0-9])(?:leds?|auto[\s_-]*update|auto[\s_-]*off)(?:$|[^a-z0-9])",
+    re.IGNORECASE,
+)
 
 
 class WhatIfError(ValueError):
@@ -129,7 +156,7 @@ def spec_from_mapping(data: dict | None) -> dict:
     }
 
 
-def list_whatif_hardware(conn: sqlite3.Connection, *, q: str = "") -> dict:
+def list_whatif_hardware(conn: sqlite3.Connection, *, q: str = "", clusters: dict[str, list[str]] | None = None) -> dict:
     """Hardware the swap and upgrade pickers can choose.
 
     Grouped HA records are omitted. The physical device is listed once, and a
@@ -142,7 +169,7 @@ def list_whatif_hardware(conn: sqlite3.Connection, *, q: str = "") -> dict:
     different hardware.
     """
     needle = (q or "").strip().lower()
-    clusters = _same_hardware_clusters(conn)
+    clusters = clusters if clusters is not None else _same_hardware_clusters(conn)
     grouped = {
         row["ha_device_id"]
         for row in conn.execute("SELECT ha_device_id FROM physical_members")
@@ -192,6 +219,48 @@ def list_whatif_hardware(conn: sqlite3.Connection, *, q: str = "") -> dict:
         item.pop("search", None)
         item.pop("service", None)
     return {"devices": found, "total": len(found)}
+
+
+def list_suggested_replacements(conn: sqlite3.Connection, source_id: str) -> dict | None:
+    """Hardware that can stand in for the current device on swap or upgrade.
+
+    A suggestion is the same type as the current hardware, has no references
+    in Domino's impact data, and is already on the picker list. The current
+    hardware itself is left out. This stays a read of the stored map.
+    """
+    source_id = (source_id or "").strip()
+    if not source_id:
+        raise WhatIfError("Choose the current hardware")
+    clusters = _same_hardware_clusters(conn)
+    source = _load_subject(conn, source_id, clusters=clusters)
+    if source is None:
+        return None
+    source_type = _main_control_type(conn, source, clusters=clusters)
+    found: list[dict] = []
+    if source_type:
+        for item in list_whatif_hardware(conn, clusters=clusters)["devices"]:
+            if item["node_id"] == source["node_id"]:
+                continue
+            candidate = _load_subject(conn, item["node_id"], clusters=clusters)
+            if candidate is None or candidate["node_id"] == source["node_id"]:
+                continue
+            if _main_control_type(conn, candidate, clusters=clusters) != source_type:
+                continue
+            if _has_impact_references(conn, candidate, clusters=clusters):
+                continue
+            found.append(item)
+    return {
+        "source": {
+            "node_id": source["node_id"],
+            "kind": source["kind"],
+            "name": source["name"],
+        },
+        "main_type": source_type,
+        "note": _SUGGESTION_NOTE,
+        "devices": found,
+        "total": len(found),
+        "read_only": True,
+    }
 
 
 def simulate(conn: sqlite3.Connection, spec: dict) -> dict | None:
@@ -360,7 +429,13 @@ def _simulate_add(conn: sqlite3.Connection, spec: dict) -> dict | None:
     return payload
 
 
-def _load_subject(conn: sqlite3.Connection, node_id: str, *, lift_hardware: bool = True) -> dict | None:
+def _load_subject(
+    conn: sqlite3.Connection,
+    node_id: str,
+    *,
+    lift_hardware: bool = True,
+    clusters: dict[str, list[str]] | None = None,
+) -> dict | None:
     node = _node(conn, node_id)
     if node is None:
         return None
@@ -369,7 +444,7 @@ def _load_subject(conn: sqlite3.Connection, node_id: str, *, lift_hardware: bool
     requested = _brief(node)
     root = node
     if lift_hardware:
-        canonical = _root_hardware_id(conn, node_id)
+        canonical = _root_hardware_id(conn, node_id, clusters=clusters)
         lifted = _node(conn, canonical) if canonical else None
         if lifted is not None:
             root = lifted
@@ -390,7 +465,11 @@ def _load_subject(conn: sqlite3.Connection, node_id: str, *, lift_hardware: bool
     return brief
 
 
-def _entities_for_subject(conn: sqlite3.Connection, subject: dict | None) -> list[dict]:
+def _entities_for_subject(
+    conn: sqlite3.Connection,
+    subject: dict | None,
+    clusters: dict[str, list[str]] | None = None,
+) -> list[dict]:
     if not subject:
         return []
     if subject.get("hypothetical"):
@@ -401,14 +480,15 @@ def _entities_for_subject(conn: sqlite3.Connection, subject: dict | None) -> lis
         node = _node(conn, node_id)
         return [_entity_brief(conn, node)] if node else []
     device_ids: list[str] = []
+    mapping = clusters if clusters is not None else _same_hardware_clusters(conn)
     if kind == PHYSICAL_KIND:
-        device_ids = _cluster_members_for_physical(conn, node_id, _same_hardware_clusters(conn))
+        device_ids = _cluster_members_for_physical(conn, node_id, mapping)
     elif kind == "device":
         physical_id = physical_id_for(conn, node_id)
         if physical_id:
-            device_ids = _cluster_members_for_physical(conn, physical_id, _same_hardware_clusters(conn))
+            device_ids = _cluster_members_for_physical(conn, physical_id, mapping)
         else:
-            device_ids = _cluster_members(conn, node_id)
+            device_ids = _cluster_members(conn, node_id, mapping)
     found = []
     seen = set()
     hardware_ids = []
@@ -1145,7 +1225,11 @@ def _hardware_choice(conn: sqlite3.Connection, node, *, member_ids: list[str] | 
     }
 
 
-def _root_hardware_id(conn: sqlite3.Connection, node_id: str) -> str:
+def _root_hardware_id(
+    conn: sqlite3.Connection,
+    node_id: str,
+    clusters: dict[str, list[str]] | None = None,
+) -> str:
     node = _node(conn, node_id)
     if node is None:
         return node_id
@@ -1165,7 +1249,7 @@ def _root_hardware_id(conn: sqlite3.Connection, node_id: str) -> str:
         if not parent:
             break
         current = parent
-    return _canonical_hardware_id(conn, current)
+    return _canonical_hardware_id(conn, current, clusters)
 
 
 def _part_parent_id(conn: sqlite3.Connection, device_id: str) -> str:
@@ -1605,12 +1689,76 @@ def _canonical_hardware_id(
     return chosen["node_id"] if chosen else device_id
 
 
-def _combined_impact(conn: sqlite3.Connection, source: dict) -> dict | None:
+def _main_control_type(
+    conn: sqlite3.Connection,
+    subject: dict | None,
+    clusters: dict[str, list[str]] | None = None,
+) -> str:
+    """Domain of the hardware's main control entity.
+
+    Configuration switches such as LED, auto-update, and auto-off are ignored,
+    as are diagnostic, config, disabled, and battery entities. A wall switch
+    whose main entity is a switch stays a switch even when the hardware is
+    named as a light.
+    """
+    ranked: list[tuple[int, str]] = []
+    for entity in _entities_for_subject(conn, subject, clusters):
+        node = _node(conn, entity["node_id"])
+        if node is None or is_disabled_record(node):
+            continue
+        if (node.get("state_summary") or "") == "disabled":
+            continue
+        if _ignored_control_entity(entity, node):
+            continue
+        domain = entity.get("domain") or ""
+        rank = _CONTROL_RANK.get(domain, 100)
+        ranked.append((rank, domain))
+    if not ranked:
+        return ""
+    ranked.sort()
+    return ranked[0][1]
+
+
+def _ignored_control_entity(entity: dict, node: dict) -> bool:
+    attrs = node.get("attrs") or {}
+    category = str(attrs.get("entity_category") or "")
+    if category in {"config", "diagnostic"}:
+        return True
+    if (entity.get("device_class") or attrs.get("device_class") or "") == "battery":
+        return True
+    domain = entity.get("domain") or node.get("domain") or ""
+    if domain != "switch":
+        return False
+    blob = " ".join(
+        [
+            entity.get("name") or "",
+            node.get("name") or "",
+            entity.get("entity_id") or "",
+            _object_id(entity.get("node_id") or node.get("node_id") or ""),
+        ]
+    )
+    return bool(_CONFIG_SWITCH_RE.search(blob))
+
+
+def _has_impact_references(
+    conn: sqlite3.Connection,
+    subject: dict,
+    clusters: dict[str, list[str]] | None = None,
+) -> bool:
+    blast = _combined_impact(conn, subject, clusters=clusters) or {}
+    return bool(blast.get("direct") or blast.get("chain") or blast.get("links"))
+
+
+def _combined_impact(
+    conn: sqlite3.Connection,
+    source: dict,
+    clusters: dict[str, list[str]] | None = None,
+) -> dict | None:
     node_id = source.get("node_id") or ""
     primary = impact(conn, node_id)
     if source.get("kind") != "device":
         return primary
-    members = _cluster_members(conn, node_id)
+    members = _cluster_members(conn, node_id, clusters)
     if len(members) < 2:
         return primary
     combined = primary
